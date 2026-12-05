@@ -1,8 +1,4 @@
-import {
-  BorderedLoader,
-  type ExtensionAPI,
-  type ExtensionCommandContext,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
 import { DOCTOR_COMMAND, DOCTOR_COMMAND_NAME, INSTALL_COMMAND_TIMEOUT_MS } from "./constants.ts";
 import {
@@ -174,10 +170,11 @@ async function runInstallCommands(
   ctx: ExtensionCommandContext,
   commands: InstallCommandSpec[],
 ): Promise<string[]> {
-  const runInstallLoop = async () => {
-    const installSummary: string[] = [];
+  const installSummary: string[] = [];
 
+  try {
     for (const command of commands) {
+      ctx.ui.setStatus(DOCTOR_COMMAND_NAME, command.description);
       const result = await pi.exec(command.command, command.args, {
         timeout: command.timeoutMs ?? INSTALL_COMMAND_TIMEOUT_MS,
       });
@@ -194,50 +191,11 @@ async function runInstallCommands(
         }
       }
     }
-
-    return installSummary;
-  };
-
-  let ranCustomUi = false;
-  let installSummary: string[] | undefined;
-  let installError: unknown;
-
-  await ctx.ui.custom<boolean | undefined>((tui, theme, _kb, done) => {
-    ranCustomUi = true;
-
-    const loader = new BorderedLoader(
-      tui,
-      theme,
-      "Installing missing packages. Please do not quit pi until this finishes.",
-      { cancellable: false },
-    );
-
-    runInstallLoop()
-      .then((summary) => {
-        installSummary = summary;
-        done(true);
-      })
-      .catch((error) => {
-        installError = error;
-        done(false);
-      });
-
-    return loader;
-  });
-
-  if (!ranCustomUi) {
-    ctx.ui.notify(
-      "Installing missing packages. This can take a few minutes. Please wait for the final doctor report.",
-      "info",
-    );
-    return runInstallLoop();
+  } finally {
+    ctx.ui.setStatus(DOCTOR_COMMAND_NAME, undefined);
   }
 
-  if (installError) {
-    throw installError;
-  }
-
-  return installSummary ?? [];
+  return installSummary;
 }
 
 export function registerDoctorCommand(pi: ExtensionAPI) {

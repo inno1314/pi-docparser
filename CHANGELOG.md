@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - converted supported Office documents to PDF in the isolated worker with a job-owned LibreOffice profile, avoiding direct native PPTX parsing crashes
+- restored DocParser startup in Oh My Pi and moved dependency installation progress to the status bar
 
 ### Tests
 
