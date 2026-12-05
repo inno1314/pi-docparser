@@ -277,7 +277,9 @@ LiteParse 2.10.1 handles image conversion natively, with no external image-conve
 
 ### OCR notes
 
-OCR first attempts native document text extraction. Pages without native text use the selected backend:
+OCR tries native document text first. Apple Vision also processes pages where LiteParse detects image or outlined text content alongside a native layer. On those pages, it retains the native text and adds recognized lines not already covered by native text.
+
+Legacy CP1251 recovery requires several consistent signs of misdecoded Cyrillic on a native page. Ambiguous text and OCR output are left as-is.
 
 - `ocrEngine: "auto"` prefers the bundled Apple Vision helper on macOS 14 or newer and falls back to LiteParse/Tesseract. Other systems use Tesseract.
 - `ocrEngine: "vision"` requires macOS 14 or newer and fails instead of falling back when Vision is unavailable.

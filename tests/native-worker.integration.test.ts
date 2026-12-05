@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -40,9 +41,10 @@ export class LiteParse {
   async parse(inputPath) {
     const control = JSON.parse(await readFile(inputPath, "utf8"));
     const textItems = control.searchItems ?? [];
+    const text = textItems.map((item) => item.text).join(" ");
     return {
-      text: textItems.map((item) => item.text).join(" "),
-      pages: [{ pageNum: 1, width: 1, height: 1, text: "", textItems }],
+      text,
+      pages: [{ pageNum: 1, width: 1, height: 1, text, textItems }],
     };
   }
   async screenshot(inputPath, pages) {
@@ -187,6 +189,71 @@ test(
   },
 );
 
+test(
+  "Vision adds scanned text without replacing or duplicating a selectable footer",
+  { skip: process.platform !== "darwin" ? "Apple Vision is macOS-only" : false },
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "native-worker-mixed-scan-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const [page] = await new LiteParse({ dpi: 150, quiet: true }).screenshot(fixture, [1]);
+    const png = join(directory, "scan.png");
+    const jpg = join(directory, "scan.jpg");
+    await writeFile(png, page.imageBuffer);
+    execFileSync("/usr/bin/sips", ["-s", "format", "jpeg", png, "--out", jpg]);
+    const raster = (await readFile(jpg)).toString("latin1");
+    const draw = "q 612 0 0 792 0 0 cm /Scan Do Q\nBT /F1 14 Tf 36 36 Td (Footer 7) Tj ET\n";
+    const objects = [
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Scan 4 0 R >> /Font << /F1 6 0 R >> >> /Contents 5 0 R >>",
+      `<< /Type /XObject /Subtype /Image /Width ${page.width} /Height ${page.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${raster.length} >>\nstream\n${raster}\nendstream`,
+      `<< /Length ${draw.length} >>\nstream\n${draw}endstream`,
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ];
+    let pdf = "%PDF-1.4\n";
+    const offsets = objects.map((body, index) => {
+      const offset = pdf.length;
+      pdf += `${index + 1} 0 obj\n${body}\nendobj\n`;
+      return String(offset).padStart(10, "0") + " 00000 n \n";
+    });
+    const xref = pdf.length;
+    pdf += `xref\n0 7\n0000000000 65535 f \n${offsets.join("")}trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    const inputPath = join(directory, "mixed.pdf");
+    await writeFile(inputPath, pdf, "latin1");
+
+    const executor = createNativeExecutor({ timeoutMs: 30_000 });
+    t.after(() => executor.dispose());
+    const visionConfig = { ...config, ocrEnabled: true, ocrEngine: "vision" as const, dpi: 150 };
+    const outputPath = join(directory, "mixed.json");
+    await executor.execute({
+      operation: "parse",
+      inputPath,
+      stagingDir: join(directory, ".vision-job"),
+      outputPath,
+      config: visionConfig,
+    });
+    const output = JSON.parse(await readFile(outputPath, "utf8"));
+    assert.match(output.text, /Hello\s+Pi/i);
+    assert.equal(output.text.match(/Footer\s+7/gi)?.length, 1);
+    const footer = output.pages[0].textItems.filter((item: { text: string }) =>
+      /Footer\s+7/i.test(item.text),
+    );
+    assert.equal(footer.length, 1);
+    assert.equal(footer[0].confidence, undefined);
+
+    const searched = await executor.execute({
+      operation: "search",
+      inputPath,
+      stagingDir: join(directory, ".vision-search"),
+      phrase: "Hello Pi",
+      caseSensitive: false,
+      maxResults: 5,
+      config: visionConfig,
+    });
+    assert.ok(searched.hits.some((hit) => hit.pageNum === 1 && hit.width > 0));
+  },
+);
+
 test("worker enforces search and screenshot result boundaries with fake LiteParse", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "native-worker-boundaries-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -302,7 +369,9 @@ test("worker recovers text before writing artifacts and searching", async (t) =>
   t.after(() => executor.dispose());
 
   const inputPath = join(directory, "mojibake.json");
-  await writeFile(inputPath, JSON.stringify({ searchItems: [textItem("Çàäà÷è")] }));
+  const encoded = "Çàäà÷è ïî êðèïòîãðàôèè créé";
+  const expected = "Задачи по криптографии créé";
+  await writeFile(inputPath, JSON.stringify({ searchItems: [textItem(encoded)] }));
   const outputPath = join(directory, "parsed.json");
   await executor.execute({
     operation: "parse",
@@ -312,8 +381,8 @@ test("worker recovers text before writing artifacts and searching", async (t) =>
     config,
   });
   const parsed = JSON.parse(await readFile(outputPath, "utf8"));
-  assert.equal(parsed.text, "Задачи");
-  assert.equal(parsed.pages[0].textItems[0].text, "Задачи");
+  assert.equal(parsed.text, expected);
+  assert.equal(parsed.pages[0].textItems[0].text, expected);
 
   const searched = await executor.execute({
     operation: "search",
@@ -325,7 +394,7 @@ test("worker recovers text before writing artifacts and searching", async (t) =>
     config,
   });
   assert.equal(searched.hits.length, 1);
-  assert.equal(searched.hits[0].text, "Задачи");
+  assert.equal(searched.hits[0].text, expected);
 });
 
 test("failed screenshot cleanup cannot remove an earlier parse artifact", async (t) => {

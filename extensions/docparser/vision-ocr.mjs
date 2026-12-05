@@ -194,11 +194,30 @@ async function executeHelper(request) {
 }
 
 /**
- * OCRs pages without native text using LiteParse rendering and Apple Vision.
+ * Keep the native text where Vision saw the same line. Vision returns line
+ * boxes, so use coverage of its box rather than rejecting any overlap:
+ * an OCR line can extend well beyond an isolated native label.
+ * @param {import("@llamaindex/liteparse").TextItem} item
+ * @param {import("@llamaindex/liteparse").TextItem[]} nativeItems
+ */
+function isCoveredByNativeText(item, nativeItems) {
+  const right = item.x + item.width;
+  const bottom = item.y + item.height;
+  return nativeItems.some((native) => {
+    const overlapY = Math.min(bottom, native.y + native.height) - Math.max(item.y, native.y);
+    if (overlapY < item.height / 2) return false;
+    const overlapX = Math.min(right, native.x + native.width) - Math.max(item.x, native.x);
+    return overlapX >= item.width * 0.6;
+  });
+}
+
+/**
+ * OCRs selected scan and mixed-content pages using LiteParse rendering and Apple Vision.
  * @param {{
  *   parser: { screenshot(inputPath: string, pages: number[]): Promise<Array<{pageNum: number, width: number, height: number, imageBuffer: Buffer}>> },
  *   inputPath: string,
- *   parseResult: { pages: any[], text: string },
+ *   parseResult: import("@llamaindex/liteparse").ParseResult,
+ *   pages: import("@llamaindex/liteparse").ParsedPage[],
  *   stagingDir: string,
  *   ocrLanguage?: string,
  *   numWorkers: number,
@@ -208,19 +227,15 @@ export async function applyVisionOcr(options) {
   if (!(await isVisionOcrAvailable())) {
     throw new VisionOcrError("Apple Vision OCR helper is unavailable on this system.");
   }
-  const missingPages = options.parseResult.pages.filter(
-    (page) => !Array.isArray(page.textItems) || page.textItems.length === 0,
-  );
-  if (missingPages.length === 0) return options.parseResult;
 
   const workDir = join(options.stagingDir, "vision-ocr");
   await mkdir(workDir, { recursive: false });
-  const pageByNumber = new Map(options.parseResult.pages.map((page) => [page.pageNum, page]));
+  const pageByNumber = new Map(options.pages.map((page) => [page.pageNum, page]));
   const batchSize = Math.min(VISION_BATCH_MAX_PAGES, Math.max(1, options.numWorkers));
-
+  let changed = false;
   try {
-    for (let offset = 0; offset < missingPages.length; offset += batchSize) {
-      const batchPages = missingPages.slice(offset, offset + batchSize);
+    for (let offset = 0; offset < options.pages.length; offset += batchSize) {
+      const batchPages = options.pages.slice(offset, offset + batchSize);
       const pageNumbers = batchPages.map((page) => page.pageNum);
       const screenshots = await options.parser.screenshot(options.inputPath, pageNumbers);
       if (screenshots.length !== pageNumbers.length) {
@@ -248,18 +263,32 @@ export async function applyVisionOcr(options) {
         if (!target) throw new VisionOcrError(`Missing parsed page ${visionPage.pageNum}.`);
         const scaleX = target.width / visionPage.width;
         const scaleY = target.height / visionPage.height;
-        target.text = visionPage.text;
-        target.textItems = visionPage.textItems.map((item) => ({
-          ...item,
-          x: item.x * scaleX,
-          y: item.y * scaleY,
-          width: item.width * scaleX,
-          height: item.height * scaleY,
-        }));
+        const recognized = [];
+        for (const item of visionPage.textItems) {
+          const scaled = {
+            ...item,
+            x: item.x * scaleX,
+            y: item.y * scaleY,
+            width: item.width * scaleX,
+            height: item.height * scaleY,
+          };
+          if (!isCoveredByNativeText(scaled, target.textItems)) recognized.push(scaled);
+        }
+        if (recognized.length === 0) continue;
+        if (target.textItems.length === 0) {
+          target.text = visionPage.text;
+          target.textItems = recognized;
+        } else {
+          target.text = [target.text, ...recognized.map((item) => item.text)].join("\n");
+          for (const item of recognized) target.textItems.push(item);
+        }
+        changed = true;
       }
       await Promise.all(images.map((image) => rm(image.path, { force: true })));
     }
-    options.parseResult.text = options.parseResult.pages.map((page) => page.text).join("\n\n");
+    if (changed) {
+      options.parseResult.text = options.parseResult.pages.map((page) => page.text).join("\n\n");
+    }
     return options.parseResult;
   } finally {
     await rm(workDir, { recursive: true, force: true }).catch(() => undefined);

@@ -68,21 +68,31 @@ async function parseWithConfiguredOcr(request, liteparse) {
   const sourceInputPath = /** @type {string} */ (request.inputPath);
   const inputPath = await convertOfficeToPdf(sourceInputPath, stagingDir);
   const engine = /** @type {"auto" | "vision" | "tesseract"} */ (wireConfig.ocrEngine ?? "auto");
-  const parser = new liteparse.LiteParse(config);
 
   if (!config.ocrEnabled || config.ocrServerUrl || engine === "tesseract") {
-    return parser.parse(inputPath);
+    return recoverParseText(await new liteparse.LiteParse(config).parse(inputPath));
   }
   if (engine === "vision" && process.platform !== "darwin") {
     throw new VisionOcrError("Apple Vision OCR is available only on macOS.");
   }
 
-  const fastParser = new liteparse.LiteParse({ ...config, ocrEnabled: false });
-  const fastResult = await fastParser.parse(inputPath);
-  const missingText = fastResult.pages.some(
-    (page) => !Array.isArray(page.textItems) || page.textItems.length === 0,
-  );
-  if (!missingText || fastResult.pages.length === 0) return fastResult;
+  const fastParser = new liteparse.LiteParse({
+    ...config,
+    ocrEnabled: false,
+    includeComplexity: true,
+  });
+  const fastResult = recoverParseText(await fastParser.parse(inputPath));
+  const ocrPages = fastResult.pages.filter((page) => {
+    const stats = page.complexity;
+    return (
+      page.textItems.length === 0 ||
+      stats?.hasSubstantialImages ||
+      (stats?.fullPageImage && stats.needsOcr) ||
+      stats?.reasons.includes("vector-text") ||
+      stats?.reasons.includes("annotation-text")
+    );
+  });
+  if (ocrPages.length === 0) return fastResult;
 
   if (process.platform === "darwin") {
     const renderParser = new liteparse.LiteParse({
@@ -95,6 +105,7 @@ async function parseWithConfiguredOcr(request, liteparse) {
         parser: renderParser,
         inputPath,
         parseResult: fastResult,
+        pages: ocrPages,
         stagingDir,
         ocrLanguage: config.ocrLanguage,
         numWorkers: /** @type {number} */ (wireConfig.numWorkers),
@@ -104,7 +115,7 @@ async function parseWithConfiguredOcr(request, liteparse) {
     }
   }
 
-  return parser.parse(inputPath);
+  return recoverParseText(await new liteparse.LiteParse(config).parse(inputPath));
 }
 
 /** @param {Record<string, unknown>} request @param {typeof import("@llamaindex/liteparse")} liteparse */
@@ -113,7 +124,7 @@ async function runParse(request, liteparse) {
   const outputPath = /** @type {string} */ (request.outputPath);
   await requireAbsent(outputPath, "Parse output");
   const partialPath = join(stagingDir, `${basename(outputPath)}.partial`);
-  const parseResult = recoverParseText(await parseWithConfiguredOcr(request, liteparse));
+  const parseResult = await parseWithConfiguredOcr(request, liteparse);
   const metadata = await writeParseOutputFile(
     parseResult,
     /** @type {"text" | "json"} */ (
@@ -131,7 +142,7 @@ async function runParse(request, liteparse) {
 async function runSearch(request, liteparse) {
   const stagingDir = /** @type {string} */ (request.stagingDir);
   try {
-    const parseResult = recoverParseText(await parseWithConfiguredOcr(request, liteparse));
+    const parseResult = await parseWithConfiguredOcr(request, liteparse);
 
     /** @type {Array<Record<string, string | number>>} */
     const hits = [];

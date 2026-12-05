@@ -10,7 +10,6 @@ import {
   matchPageTextItems,
   normalizeSearchString,
   projectPage,
-  recoverCp1251Mojibake,
   recoverParseText,
   streamParseOutput,
   writeParseOutputFile,
@@ -91,28 +90,39 @@ test("stable JSON projection has fixed order and exact JSON.stringify escaping",
   assert.equal(buffer.toString("utf8").includes("😀"), true);
 });
 
-test("recovers Windows-1251 mojibake without changing mathematical symbols", () => {
-  assert.equal(recoverCp1251Mojibake("Áûëî M× êàê"), "Было M× как");
-  assert.equal(recoverCp1251Mojibake("Â êàêîì состоянии"), "В каком состоянии");
-  assert.equal(recoverCp1251Mojibake("Café × résumé"), "Café × résumé");
-
+test("repairs confirmed legacy pages without rewriting accents, symbols, or OCR text", () => {
+  const legacy = "Ïîñîáèå ïî êðèïòîãðàôèè M× créé";
+  const preserved = "créé à Å × résumé";
+  const expected = "Пособие по криптографии M× créé";
+  const page = (pageNum: number, lines: string[], confidence?: number) => ({
+    pageNum,
+    width: 10,
+    height: 10,
+    markdown: "",
+    text: lines.join("\n"),
+    textItems: lines.map((text) => ({ text, x: 0, y: 0, width: 1, height: 1, confidence })),
+  });
+  const ambiguous = page(1, ["Çàäà÷è", preserved]);
+  const damaged = page(2, [legacy, preserved]);
+  const recognized = page(3, [legacy], 0.95);
+  const pages = [ambiguous, damaged, recognized];
   const source = {
-    text: "Çàäà÷è",
-    pages: [
-      {
-        pageNum: 1,
-        text: "Áûëî",
-        textItems: [{ text: "Ïîñ÷èòàòü", x: 0, y: 0, width: 1, height: 1 }],
-      },
-    ],
+    text: pages.map((page) => page.text).join("\n\n"),
+    pages,
+    images: [],
+    imageErrorCount: 0,
   };
+
   const recovered = recoverParseText(source);
-  assert.notEqual(recovered, source);
-  assert.equal(recovered.text, "Задачи");
-  assert.equal(recovered.pages[0].text, "Было");
-  assert.equal(recovered.pages[0].textItems[0].text, "Посчитать");
-  assert.equal(source.pages[0].textItems[0].text, "Ïîñ÷èòàòü");
-  assert.equal(recoverParseText({ text: "M×", pages: [] }).text, "M×");
+  assert.equal(
+    recovered.text,
+    [ambiguous.text, `${expected}\n${preserved}`, recognized.text].join("\n\n"),
+  );
+  assert.equal(recovered.pages[0].textItems[0].text, "Çàäà÷è");
+  assert.equal(recovered.pages[1].textItems[0].text, expected);
+  assert.equal(recovered.pages[1].textItems[1].text, preserved);
+  assert.equal(recovered.pages[2].textItems[0].text, legacy);
+  assert.equal(damaged.textItems[0].text, legacy);
 });
 
 test("required non-finite values reject while invalid optional values are omitted", async () => {

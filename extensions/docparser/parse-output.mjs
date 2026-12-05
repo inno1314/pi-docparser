@@ -8,92 +8,87 @@ const DEFAULT_MAX_BYTES = 256 * 1024 * 1024;
 const CHUNK_CODE_UNITS = 16 * 1024;
 
 const CP1251_DECODER = new TextDecoder("windows-1251", { fatal: true });
-const CP1251_MOJIBAKE_CHAR = /[\u00c0-\u00ff]/u;
-const CP1251_MOJIBAKE_EXCLUSIONS = new Set(["×", "÷"]);
+// Do not match accented fragments inside a valid word, or symbols such as M×.
+const LEGACY_WORD = /(?<![\p{L}\p{M}×÷¨¸])[\u00c0-\u00ff¨¸]+(?![\p{L}\p{M}×÷¨¸])/gu;
+const ENCODING_SIGNATURE = /[ÐÞðþÿ]|.[×÷]./u;
+const CYRILLIC_VOWEL = /[аеёиоуыэюя]/iu;
+const SINGLE_LETTER_WORD = /^[авикосуя]$/iu;
 
-const CP1251_MOJIBAKE_WORD = /[\u00c0-\u00ff]{2,}/gu;
-
-/** @param {string} value */
-function isCp1251Cyrillic(value) {
-  const decoded = CP1251_DECODER.decode(Buffer.from(value, "latin1"));
-  const cyrillic = decoded.match(/[А-Яа-яЁё]/gu)?.length ?? 0;
-  return cyrillic / value.length >= 0.9;
-}
-
-/** @param {string} value */
-function decodeCp1251Char(value) {
-  if (CP1251_MOJIBAKE_EXCLUSIONS.has(value)) return value;
-  const decoded = CP1251_DECODER.decode(Buffer.from(value, "latin1"));
-  return /[А-Яа-яЁё]/u.test(decoded) ? decoded : value;
+/** @param {string} word */
+function decodeLegacyWord(word) {
+  const decoded = CP1251_DECODER.decode(Buffer.from(word, "latin1"));
+  if (word.length === 1) return SINGLE_LETTER_WORD.test(decoded) ? decoded : word;
+  return CYRILLIC_VOWEL.test(decoded) && /^(?:[А-ЯЁ]?[а-яё]+|[А-ЯЁ]+)$/u.test(decoded)
+    ? decoded
+    : word;
 }
 
 /**
- * Recovers Windows-1251 Cyrillic that a PDF extractor returned as Latin-1.
- * Multi-character runs are always eligible; isolated characters are changed
- * only when adjacent to Cyrillic text, avoiding ordinary symbols and accents.
+ * Latin-1 → CP1251 always produces Cyrillic for these bytes, so round-tripping
+ * alone proves nothing. Require two different word-shaped runs and a byte
+ * pattern unusual in intact Latin prose on the same native page.
  * @param {string} text
  */
-export function recoverCp1251Mojibake(text) {
-  return text.replace(/[\u00c0-\u00ff]+/gu, (run, offset, source) => {
-    const recovered = CP1251_DECODER.decode(Buffer.from(run, "latin1"));
-    if (run.length >= 2 && isCp1251Cyrillic(run)) return recovered;
-    const lineStart = source.lastIndexOf("\n", offset) + 1;
-    const lineEnd = source.indexOf("\n", offset + run.length);
-    const line = source.slice(lineStart, lineEnd === -1 ? source.length : lineEnd);
-    const lineHasCyrillic =
-      /[А-Яа-яЁё]/u.test(line) ||
-      [...line.matchAll(CP1251_MOJIBAKE_WORD)].some(([word]) => isCp1251Cyrillic(word));
-    return [...run].map((char) => (lineHasCyrillic ? decodeCp1251Char(char) : char)).join("");
+function confirmsCp1251(text) {
+  let first = "";
+  let distinct = false;
+  let signature = false;
+  for (const [word] of text.matchAll(LEGACY_WORD)) {
+    if (word.length < 4 || decodeLegacyWord(word) === word) continue;
+    if (!first) first = word;
+    else if (word !== first) distinct = true;
+    if (ENCODING_SIGNATURE.test(word)) signature = true;
+    if (distinct && signature) return true;
+  }
+  return false;
+}
+
+/** @param {string} text */
+function repairConfirmedText(text) {
+  return text.replace(/[^\r\n]+/gu, (line) => {
+    // A standalone accent or mathematical symbol is ambiguous even on a
+    // confirmed page. Only decode short words alongside a longer legacy word.
+    let hasLegacyWord = false;
+    for (const [word] of line.matchAll(LEGACY_WORD)) {
+      if (word.length >= 4 && decodeLegacyWord(word) !== word) {
+        hasLegacyWord = true;
+        break;
+      }
+    }
+    if (!hasLegacyWord) return line;
+    return line.replace(LEGACY_WORD, decodeLegacyWord);
   });
 }
 
-/**
- * Applies conservative text-encoding recovery without mutating the upstream
- * LiteParse result. Search consumes this projection before matching.
- * @template T
- * @param {T} value
- * @returns {T}
- */
-export function recoverParseText(value) {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
-  const result = /** @type {Record<string, unknown>} */ (value);
-  const text = typeof result.text === "string" ? recoverCp1251Mojibake(result.text) : result.text;
-  if (!Array.isArray(result.pages)) {
-    return text === result.text ? value : /** @type {T} */ ({ ...result, text });
-  }
+/** @param {import("@llamaindex/liteparse").TextItem} item */
+function repairNativeItem(item) {
+  const text = repairConfirmedText(item.text);
+  if (text === item.text) return item;
+  const words = item.words?.map((word) => {
+    const text = word.text.replace(LEGACY_WORD, decodeLegacyWord);
+    return text === word.text ? word : { ...word, text };
+  });
+  return { ...item, text, words };
+}
 
+/**
+ * Only repair confirmed native text. A page already merged with OCR no longer
+ * has separable native/OCR text in its flat projection.
+ * @param {import("@llamaindex/liteparse").ParseResult} result
+ */
+export function recoverParseText(result) {
   let pages = result.pages;
-  for (let pageIndex = 0; pageIndex < result.pages.length; pageIndex += 1) {
-    const page = result.pages[pageIndex];
-    if (typeof page !== "object" || page === null || Array.isArray(page)) continue;
-    const sourcePage = /** @type {Record<string, unknown>} */ (page);
-    const pageText =
-      typeof sourcePage.text === "string"
-        ? recoverCp1251Mojibake(sourcePage.text)
-        : sourcePage.text;
-    let textItems = sourcePage.textItems;
-    const sourceTextItems = sourcePage.textItems;
-    if (Array.isArray(sourceTextItems)) {
-      let recoveredTextItems = sourceTextItems;
-      for (let itemIndex = 0; itemIndex < sourceTextItems.length; itemIndex += 1) {
-        const item = sourceTextItems[itemIndex];
-        if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
-        const sourceItem = /** @type {Record<string, unknown>} */ (item);
-        if (typeof sourceItem.text !== "string") continue;
-        const itemText = recoverCp1251Mojibake(sourceItem.text);
-        if (itemText === sourceItem.text) continue;
-        if (recoveredTextItems === sourceTextItems) recoveredTextItems = [...sourceTextItems];
-        recoveredTextItems[itemIndex] = { ...sourceItem, text: itemText };
-      }
-      textItems = recoveredTextItems;
-    }
-    if (pageText === sourcePage.text && textItems === sourcePage.textItems) continue;
-    if (pages === result.pages) pages = [...result.pages];
-    pages[pageIndex] = { ...sourcePage, text: pageText, textItems };
+  for (const [index, page] of result.pages.entries()) {
+    if (!confirmsCp1251(page.text) || page.textItems.some((item) => item.confidence !== undefined))
+      continue;
+    const text = repairConfirmedText(page.text);
+    if (text === page.text) continue;
+    if (pages === result.pages) pages = result.pages.slice();
+    pages[index] = { ...page, text, textItems: page.textItems.map(repairNativeItem) };
   }
-  return text === result.text && pages === result.pages
-    ? value
-    : /** @type {T} */ ({ ...result, text, pages });
+  return pages === result.pages
+    ? result
+    : { ...result, pages, text: pages.map((page) => page.text).join("\n\n") };
 }
 
 /** @param {unknown} value @param {string} label */
