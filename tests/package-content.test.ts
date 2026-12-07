@@ -37,7 +37,7 @@ test("published package contains worker runtime and legal/skill assets but no te
     "extensions/docparser/parse-output.mjs",
     "extensions/docparser/vision-ocr.mjs",
     "extensions/docparser/office-conversion.mjs",
-    "extensions/docparser/search-cache.mjs",
+    "extensions/docparser/page-cache.mjs",
     "extensions/docparser/search-match.mjs",
     "licenses/LiteParse-APACHE-2.0.txt",
     "native/vision-ocr.swift",
@@ -69,8 +69,8 @@ test("the packed worker has a plain-JavaScript project import graph", async () =
     "./native-protocol.mjs",
     "./native-runtime.mjs",
     "./office-conversion.mjs",
+    "./page-cache.mjs",
     "./parse-output.mjs",
-    "./search-cache.mjs",
     "./search-match.mjs",
     "./vision-ocr.mjs",
   ]);

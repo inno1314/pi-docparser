@@ -17,14 +17,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 /**
- * Private on-disk cache of projected search pages, so repeated searches of
- * one document skip Office conversion, parsing, and OCR. Entries are keyed by
- * file identity (real path, size, inode, mtime, ctime) and every setting that
- * changes extracted text. Documents opened with a password are never cached.
+ * Private on-disk cache of projected document pages, shared by parse and
+ * search, so repeated work on one document skips Office conversion, parsing,
+ * and OCR. Entries are keyed by file identity (real path, size, inode, mtime,
+ * ctime) and every setting that changes extracted text. Documents opened with
+ * a password are never cached.
  */
 
 // Bump when the cached page projection or text extraction changes.
-const CACHE_FORMAT = 1;
+const CACHE_FORMAT = 2;
 const CACHE_MAX_BYTES = 256 * 1024 * 1024;
 const ENTRY_MAX_BYTES = 64 * 1024 * 1024;
 const ENTRY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -36,7 +37,7 @@ const PACKAGE_VERSION = /** @type {{ version: string }} */ (
   JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8"))
 ).version;
 
-export function searchCacheDirectory() {
+function cacheDirectory() {
   const configured = process.env.PI_DOCPARSER_CACHE_DIR?.trim();
   if (configured) return configured;
   const owner = typeof process.getuid === "function" ? String(process.getuid()) : "user";
@@ -45,7 +46,7 @@ export function searchCacheDirectory() {
 
 /** Returns the cache directory only when it is a private directory owned by this user. */
 async function privateDirectory() {
-  const directory = searchCacheDirectory();
+  const directory = cacheDirectory();
   try {
     await mkdir(directory, { recursive: true, mode: 0o700 });
     const stats = await lstat(directory);
@@ -65,7 +66,7 @@ async function privateDirectory() {
  * @param {string} inputPath
  * @param {Record<string, unknown>} config
  */
-export async function searchCacheKey(inputPath, config) {
+export async function pageCacheKey(inputPath, config) {
   const path = await realpath(inputPath);
   const stats = await stat(path, { bigint: true });
   const material = JSON.stringify({
@@ -91,7 +92,7 @@ export async function searchCacheKey(inputPath, config) {
 }
 
 /** @param {string} key @returns {Promise<unknown>} parsed entry, or undefined on a miss */
-export async function readSearchCache(key) {
+export async function readPageCache(key) {
   const directory = await privateDirectory();
   if (!directory) return undefined;
   const path = join(directory, `${key}.json`);
@@ -107,8 +108,8 @@ export async function readSearchCache(key) {
   }
 }
 
-/** Best effort: cache failures never fail a search. @param {string} key @param {unknown} value */
-export async function writeSearchCache(key, value) {
+/** Best effort: cache failures never fail a job. @param {string} key @param {unknown} value */
+export async function writePageCache(key, value) {
   const directory = await privateDirectory();
   if (!directory) return;
   const payload = JSON.stringify(value);
@@ -121,11 +122,11 @@ export async function writeSearchCache(key, value) {
     await rm(partial, { force: true }).catch(() => undefined);
     return;
   }
-  await pruneSearchCache(directory).catch(() => undefined);
+  await pruneCache(directory).catch(() => undefined);
 }
 
 /** Removes expired entries, abandoned partial files, then least recently used entries over budget. @param {string} directory */
-async function pruneSearchCache(directory) {
+async function pruneCache(directory) {
   const now = Date.now();
   /** @type {Array<{path: string, size: number, mtimeMs: number}>} */
   const entries = [];

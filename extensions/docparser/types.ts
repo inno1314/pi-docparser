@@ -62,6 +62,8 @@ export interface DocumentParseDetails {
   outputPath: string;
   outputDir: string;
   pageCount: number;
+  /** Page text came from the page cache. */
+  cached: boolean;
   screenshotCount: number;
   screenshotDir?: string;
   screenshotPathsPreview?: string[];
@@ -205,6 +207,8 @@ export interface NativeParseResult {
   pageCount: number;
   outputBytes: number;
   outputPath: string;
+  /** Page text came from the page cache. */
+  cached: boolean;
 }
 
 export interface NativeSearchResult {
@@ -217,7 +221,7 @@ export interface NativeSearchResult {
   emptyPages: number[];
   ocrPages: number[];
   truncatedByCount: boolean;
-  /** Page text came from the search cache. */
+  /** Page text came from the page cache. */
   cached: boolean;
 }
 

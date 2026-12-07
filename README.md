@@ -119,7 +119,7 @@ Native text yields exact word boxes. OCR text arrives as whole lines, so a match
 
 `maxResults` caps detailed hits, shared fairly between queries so a frequent keyword cannot crowd out rare ones. Match totals and page lists always cover every match on the searched pages.
 
-Parsed page text, including OCR output, is cached so that repeated searches of an unchanged document skip parsing, Office conversion, and OCR. The cache lives in a private per-user directory (`$TMPDIR/pi-docparser-cache-<uid>`, mode `0700`; override with `PI_DOCPARSER_CACHE_DIR`). Its keys combine file identity (path, size, inode, modification and change times) with the OCR and page settings. Entries expire after seven days, the cache keeps at most 256 MiB, and the least recently used entries are evicted first. Password-protected documents are never cached. Deleting the directory is always safe.
+Parsed page text, including OCR output, is cached and shared by `document_parse` and `document_search`, so repeated work on an unchanged document skips parsing, Office conversion, and OCR: parsing a scan and then searching it OCRs it once. The cache lives in a private per-user directory (`$TMPDIR/pi-docparser-cache-<uid>`, mode `0700`; override with `PI_DOCPARSER_CACHE_DIR`). Its keys combine file identity (path, size, inode, modification and change times) with the OCR and page settings. Entries expire after seven days, the cache keeps at most 256 MiB, and the least recently used entries are evicted first. Password-protected documents are never cached. Deleting the directory is always safe.
 
 ### Render pages for visual inspection
 
@@ -252,7 +252,7 @@ Successful full outputs are written to OS temporary directories and returned in 
 - optional parse screenshots: `.../pi-document-parse-*/screenshots/page_<n>.png`
 - `document_screenshot`: `.../pi-document-screenshot-*/screenshots/page_<n>.png`
 
-`document_parse` returns only a 20-line/2 KiB preview plus the saved path. Use `read` on that path for the full content. `document_screenshot` returns eligible bounded image blocks and paths for every saved PNG; use the paths for images omitted from inline content. Outputs remain temporary by default—copy them to a chosen persistent location when the user requests durable artifacts.
+`document_parse` returns only a 20-line/2 KiB preview plus the saved path. Use `read` on that path for the full content. Text output starts every page with a `--- page N ---` line, so excerpts keep their page numbers. `document_screenshot` returns eligible bounded image blocks and paths for every saved PNG; use the paths for images omitted from inline content. Outputs remain temporary by default—copy them to a chosen persistent location when the user requests durable artifacts.
 
 ## Supported inputs
 

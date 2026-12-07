@@ -6,6 +6,7 @@ import { Writable } from "node:stream";
 import test from "node:test";
 
 import {
+  projectDocumentPages,
   projectPage,
   recoverParseText,
   streamParseOutput,
@@ -184,14 +185,75 @@ test("byte accounting includes compact syntax and escaped UTF-8 bytes exactly", 
   await assert.rejects(streamToBuffer(source, "json", exactBytes - 1), /exceeds/);
 });
 
-test("text output is chunked without corrupting surrogate pairs and obeys its budget", async () => {
+test("text output marks pages, keeps surrogate pairs intact across chunks, and obeys its budget", async () => {
   const text = `${"x".repeat(16 * 1024 - 1)}😀${"y".repeat(20_000)}\ud800`;
-  const source = { pages: [], text };
-  const expected = Buffer.from(text, "utf8");
+  const source = {
+    pages: [
+      { pageNum: 3, text },
+      { pageNum: 7, text: "second" },
+    ],
+  };
+  const expected = Buffer.from(`--- page 3 ---\n${text}\n\n--- page 7 ---\nsecond`, "utf8");
   const output = await streamToBuffer(source, "text", expected.byteLength);
   assert.deepEqual(output.buffer, expected);
   assert.equal(output.metadata.bytes, expected.byteLength);
+  assert.equal(output.metadata.pageCount, 2);
   await assert.rejects(streamToBuffer(source, "text", expected.byteLength - 1), /exceeds/);
+});
+
+test("document page projection keeps rotation and word boxes and rejects malformed entries", () => {
+  const [page] = projectDocumentPages([
+    {
+      pageNum: 1,
+      width: 10,
+      height: 10,
+      text: "a b",
+      markdown: "dropped",
+      textItems: [
+        {
+          text: "a b",
+          x: 0,
+          y: 0,
+          width: 4,
+          height: 1,
+          rotation: 90,
+          fontHeight: 2,
+          words: [{ text: "a", x: 0, y: 0, width: 1, height: 1, extra: true }],
+        },
+      ],
+    },
+  ]);
+  assert.deepEqual(page, {
+    pageNum: 1,
+    width: 10,
+    height: 10,
+    text: "a b",
+    textItems: [
+      {
+        text: "a b",
+        x: 0,
+        y: 0,
+        width: 4,
+        height: 1,
+        rotation: 90,
+        words: [{ text: "a", x: 0, y: 0, width: 1, height: 1 }],
+      },
+    ],
+  });
+  assert.throws(() => projectDocumentPages([{ pageNum: 1, width: 1, height: 1 }]), /textItems/);
+  assert.throws(
+    () =>
+      projectDocumentPages([
+        {
+          pageNum: 1,
+          width: 1,
+          height: 1,
+          text: "",
+          textItems: [{ text: "a", x: 0, y: 0, width: 1, height: 1, words: [{ text: 1 }] }],
+        },
+      ]),
+    /words\[0\]\.text/,
+  );
 });
 
 test("partial parse files publish atomically and clean only their own partial on failure", async (t) => {

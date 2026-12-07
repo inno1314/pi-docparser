@@ -78,6 +78,7 @@ if (request.operation === "parse") {
     pageCount: 1,
     outputBytes: Buffer.byteLength(output),
     outputPath: request.outputPath,
+    cached: false,
   };
 } else if (request.operation === "search") {
   result = {

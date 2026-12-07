@@ -5,7 +5,6 @@ import {
   boundedLevenshtein,
   compileSearchQuery,
   fairShare,
-  projectSearchPages,
   searchPages,
   type SearchItem,
   type SearchOptions,
@@ -240,20 +239,6 @@ test("hits carry bounded context and match text", () => {
 
   const long = search([lines("x".repeat(5_000))], ["x*"]);
   assert.equal(long.hits[0].text.length, 201);
-});
-
-test("cached page projections are validated", () => {
-  const projected = projectSearchPages([
-    {
-      pageNum: 1,
-      width: 10,
-      height: 10,
-      text: "ignored",
-      textItems: [{ text: "a", x: 0, y: 0, width: 1, height: 1, fontName: "F", words: [] }],
-    },
-  ]);
-  assert.deepEqual(projected[0].textItems, [{ text: "a", x: 0, y: 0, width: 1, height: 1 }]);
-  assert.throws(() => projectSearchPages([{ pageNum: 1, width: 1, height: 1 }]), /textItems/);
 });
 
 test("boundedLevenshtein respects maxCost and computes distance", () => {

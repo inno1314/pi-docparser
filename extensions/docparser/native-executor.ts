@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -604,10 +604,13 @@ export async function probeNativeWorker(): Promise<void> {
   const executor = createNativeExecutor({ timeoutMs: 8_000 });
   const directory = await mkdtemp(join(tmpdir(), "pi-docparser-doctor-"));
   const outputPath = join(directory, "diagnostic.txt");
+  // A fresh copy is a new file to the page cache, so LiteParse really runs.
+  const inputPath = join(directory, "diagnostic.pdf");
   try {
+    await copyFile(new URL("../../assets/diagnostic.pdf", import.meta.url), inputPath);
     const { pageCount } = await executor.execute({
       operation: "parse",
-      inputPath: fileURLToPath(new URL("../../assets/diagnostic.pdf", import.meta.url)),
+      inputPath,
       outputPath,
       stagingDir: join(directory, ".job"),
       config: {
@@ -621,7 +624,10 @@ export async function probeNativeWorker(): Promise<void> {
         quiet: true,
       },
     });
-    if (pageCount !== 1 || (await readFile(outputPath, "utf8")).trim() !== "Hello Pi") {
+    if (
+      pageCount !== 1 ||
+      (await readFile(outputPath, "utf8")).trim() !== "--- page 1 ---\nHello Pi"
+    ) {
       throw new Error("The native worker produced unexpected text for the bundled diagnostic PDF.");
     }
   } finally {

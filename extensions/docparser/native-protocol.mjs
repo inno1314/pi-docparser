@@ -301,7 +301,7 @@ export function validateWorkerResponse(value, request) {
     throw new ProtocolValidationError("response.result must be an object.");
   const result = value.result;
   if (request.operation === "parse") {
-    assertKeys(result, ["pageCount", "outputBytes", "outputPath"], [], "parse result");
+    assertKeys(result, ["pageCount", "outputBytes", "outputPath", "cached"], [], "parse result");
     assertInteger(
       result.pageCount,
       "parse result.pageCount",
@@ -311,6 +311,7 @@ export function validateWorkerResponse(value, request) {
     assertInteger(result.outputBytes, "parse result.outputBytes", 0, 256 * 1024 * 1024);
     if (result.outputPath !== request.outputPath)
       throw new ProtocolValidationError("Parse output path mismatch.");
+    assertBoolean(result.cached, "parse result.cached");
   } else if (request.operation === "search") {
     assertKeys(
       result,

@@ -67,6 +67,7 @@ class FakeExecutor implements NativeExecutor {
         pageCount: 2,
         outputBytes: (await readFile(job.outputPath)).byteLength,
         outputPath: job.outputPath,
+        cached: false,
       };
     }
     if (job.operation === "search") {

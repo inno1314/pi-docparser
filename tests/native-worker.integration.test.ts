@@ -29,8 +29,8 @@ const config: LiteParseToolConfig = {
   quiet: true,
 };
 
-// Keep search-cache entries out of the user's cache and make cache hits deterministic.
-const cacheDirectory = await mkdtemp(join(tmpdir(), "native-worker-search-cache-"));
+// Keep page-cache entries out of the user's cache and make cache hits deterministic.
+const cacheDirectory = await mkdtemp(join(tmpdir(), "native-worker-page-cache-"));
 process.env.PI_DOCPARSER_CACHE_DIR = cacheDirectory;
 after(() => rm(cacheDirectory, { recursive: true, force: true }));
 
@@ -412,8 +412,8 @@ test("worker recovers text before writing artifacts and searching", async (t) =>
   assert.equal(`${searched.hits[0].text}${searched.hits[0].after}`, expected);
 });
 
-test("search reuses cached page text until the document changes", async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "native-worker-search-cache-"));
+test("parse and search share cached page text until the document changes", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "native-worker-page-cache-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   await installFakeLiteParse(t, directory);
   const executor = createNativeExecutor({ timeoutMs: 30_000 });
@@ -432,9 +432,19 @@ test("search reuses cached page text until the document changes", async (t) => {
       config: { ...config, password },
     });
   await writeFile(inputPath, JSON.stringify({ parseLog, searchItems: [textItem("alpha beta")] }));
+  const outputPath = join(directory, "parsed.txt");
+  const parsed = await executor.execute({
+    operation: "parse",
+    inputPath,
+    stagingDir: join(directory, ".parse"),
+    outputPath,
+    config: { ...config, outputFormat: "text" },
+  });
+  assert.equal(parsed.cached, false);
+  assert.equal(await readFile(outputPath, "utf8"), "--- page 1 ---\nalpha beta");
   const first = await search(["alpha"], ".first");
   const second = await search(["beta"], ".second");
-  assert.deepEqual([first.cached, second.cached, second.hits[0]?.text], [false, true, "beta"]);
+  assert.deepEqual([first.cached, second.cached, second.hits[0]?.text], [true, true, "beta"]);
 
   await writeFile(
     inputPath,

@@ -181,12 +181,14 @@ function optionalFinite(value) {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
+/** @typedef {{text: string, x: number, y: number, width: number, height: number, fontName?: string, fontSize?: number, confidence?: number}} ProjectedTextItem */
+
 /** Project one text item with fixed field order. @param {unknown} value @param {string} label */
 export function projectTextItem(value, label = "text item") {
   if (typeof value !== "object" || value === null || Array.isArray(value))
     throw new Error(`${label} must be an object.`);
   const item = /** @type {Record<string, unknown>} */ (value);
-  /** @type {{text: string, x: number, y: number, width: number, height: number, fontName?: string, fontSize?: number, confidence?: number}} */
+  /** @type {ProjectedTextItem} */
   const projected = {
     text: requiredString(item.text, `${label}.text`),
     x: requiredFinite(item.x, `${label}.x`),
@@ -218,6 +220,57 @@ export function projectPage(value, index = 0) {
       projectTextItem(item, `page ${index}.textItems[${itemIndex}]`),
     ),
   };
+}
+
+/**
+ * @typedef {{ text: string, x: number, y: number, width: number, height: number }} WordBox
+ * @typedef {ProjectedTextItem & { rotation?: number, words?: WordBox[] }} DocumentItem
+ * @typedef {{ pageNum: number, width: number, height: number, text: string, textItems: DocumentItem[] }} DocumentPage
+ */
+
+/** @param {unknown} value @param {string} label @returns {WordBox} */
+function projectWordBox(value, label) {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    throw new Error(`${label} must be an object.`);
+  const word = /** @type {Record<string, unknown>} */ (value);
+  return {
+    text: requiredString(word.text, `${label}.text`),
+    x: requiredFinite(word.x, `${label}.x`),
+    y: requiredFinite(word.y, `${label}.y`),
+    width: requiredFinite(word.width, `${label}.width`),
+    height: requiredFinite(word.height, `${label}.height`),
+  };
+}
+
+/**
+ * Projects parser pages, or a page-cache entry, to what parse output and
+ * search use: the stable page fields plus item rotation and word boxes.
+ * Throws on malformed input.
+ * @param {unknown} value
+ * @returns {DocumentPage[]}
+ */
+export function projectDocumentPages(value) {
+  if (!Array.isArray(value)) throw new Error("pages must be an array.");
+  return value.map((rawPage, index) => {
+    const page = projectPage(rawPage, index);
+    const rawItems = /** @type {unknown[]} */ (
+      /** @type {Record<string, unknown>} */ (rawPage).textItems
+    );
+    /** @type {DocumentItem[]} */
+    const textItems = page.textItems.map((item, itemIndex) => {
+      const raw = /** @type {Record<string, unknown>} */ (rawItems[itemIndex]);
+      /** @type {DocumentItem} */
+      const projected = { ...item };
+      const rotation = optionalFinite(raw.rotation);
+      if (rotation) projected.rotation = rotation;
+      if (Array.isArray(raw.words) && raw.words.length > 0)
+        projected.words = raw.words.map((word, wordIndex) =>
+          projectWordBox(word, `page ${index}.textItems[${itemIndex}].words[${wordIndex}]`),
+        );
+      return projected;
+    });
+    return { ...page, textItems };
+  });
 }
 
 /** @param {string} text */
@@ -308,7 +361,11 @@ class BoundedWriter {
   }
 }
 
-/** Stream a stable compact parse result. @param {unknown} parseResult @param {"text" | "json"} outputFormat @param {import("node:stream").Writable} stream @param {number} [maximum] */
+/**
+ * Stream a stable compact parse result. Text output starts each page with a
+ * `--- page N ---` line so the saved text keeps page numbers.
+ * @param {unknown} parseResult @param {"text" | "json"} outputFormat @param {import("node:stream").Writable} stream @param {number} [maximum]
+ */
 export async function streamParseOutput(
   parseResult,
   outputFormat,
@@ -321,14 +378,23 @@ export async function streamParseOutput(
     throw new Error("Parse result must be an object.");
   const result = /** @type {Record<string, unknown>} */ (parseResult);
   if (!Array.isArray(result.pages)) throw new Error("Parse result pages must be an array.");
-  const text = requiredString(result.text, "Parse result text");
   const writer = new BoundedWriter(stream, maximum);
 
   if (outputFormat === "text") {
-    for (const chunk of plainChunks(text)) await writer.write(chunk);
+    for (let pageIndex = 0; pageIndex < result.pages.length; pageIndex += 1) {
+      const rawPage = result.pages[pageIndex];
+      if (typeof rawPage !== "object" || rawPage === null || Array.isArray(rawPage))
+        throw new Error(`page ${pageIndex} must be an object.`);
+      const page = /** @type {Record<string, unknown>} */ (rawPage);
+      const pageNum = requiredFinite(page.pageNum, `page ${pageIndex}.pageNum`);
+      await writer.write(`${pageIndex > 0 ? "\n\n" : ""}--- page ${pageNum} ---\n`);
+      for (const chunk of plainChunks(requiredString(page.text, `page ${pageIndex}.text`)))
+        await writer.write(chunk);
+    }
     return { bytes: writer.bytes, pageCount: result.pages.length };
   }
   if (outputFormat !== "json") throw new Error("Unsupported parse output format.");
+  const text = requiredString(result.text, "Parse result text");
 
   await writer.write('{"pages":[');
   for (let pageIndex = 0; pageIndex < result.pages.length; pageIndex += 1) {

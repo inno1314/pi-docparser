@@ -14,9 +14,9 @@ import {
   writeSingleFrame,
 } from "./native-protocol.mjs";
 import { loadLiteParse } from "./native-runtime.mjs";
-import { recoverParseText, writeParseOutputFile } from "./parse-output.mjs";
-import { readSearchCache, searchCacheKey, writeSearchCache } from "./search-cache.mjs";
-import { projectSearchPages, searchPages } from "./search-match.mjs";
+import { readPageCache, pageCacheKey, writePageCache } from "./page-cache.mjs";
+import { projectDocumentPages, recoverParseText, writeParseOutputFile } from "./parse-output.mjs";
+import { searchPages } from "./search-match.mjs";
 import { convertOfficeToPdf } from "./office-conversion.mjs";
 import { applyVisionOcr, VisionOcrError } from "./vision-ocr.mjs";
 
@@ -50,7 +50,8 @@ function liteParseConfig(request) {
     preserveVerySmallText: /** @type {boolean} */ (config.preserveVerySmallText),
     password: /** @type {string | undefined} */ (config.password),
     tessdataPath: /** @type {string | undefined} */ (config.tessdataPath),
-    emitWordBoxes: request.operation === "search",
+    // Search needs word boxes; parse ignores them but shares the cached pages.
+    emitWordBoxes: true,
     quiet: true,
   };
 }
@@ -123,9 +124,9 @@ async function runParse(request, liteparse) {
   const outputPath = /** @type {string} */ (request.outputPath);
   await requireAbsent(outputPath, "Parse output");
   const partialPath = join(stagingDir, `${basename(outputPath)}.partial`);
-  const parseResult = await parseWithConfiguredOcr(request, liteparse);
+  const { pages, cached } = await loadDocumentPages(request, liteparse);
   const metadata = await writeParseOutputFile(
-    parseResult,
+    { pages, text: pages.map((page) => page.text).join("\n\n") },
     /** @type {"text" | "json"} */ (
       /** @type {Record<string, unknown>} */ (request.config).outputFormat
     ),
@@ -134,35 +135,36 @@ async function runParse(request, liteparse) {
     PARSED_ARTIFACT_MAX_BYTES,
   );
   await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
-  return { pageCount: metadata.pageCount, outputBytes: metadata.bytes, outputPath };
+  return { pageCount: metadata.pageCount, outputBytes: metadata.bytes, outputPath, cached };
 }
 
 /**
- * Loads search pages from the private cache, or parses (with OCR) and caches them.
- * Password-protected documents are never cached.
+ * Loads document pages from the private page cache, or parses (with OCR) and
+ * caches them. Parse and search share entries. Password-protected documents
+ * are never cached.
  * @param {Record<string, unknown>} request
  * @param {typeof import("@llamaindex/liteparse")} liteparse
  */
-async function loadSearchPages(request, liteparse) {
+async function loadDocumentPages(request, liteparse) {
   const inputPath = /** @type {string} */ (request.inputPath);
   const config = /** @type {Record<string, unknown>} */ (request.config);
   const cacheKey = () =>
-    config.password ? undefined : searchCacheKey(inputPath, config).catch(() => undefined);
+    config.password ? undefined : pageCacheKey(inputPath, config).catch(() => undefined);
   const key = await cacheKey();
   if (key) {
-    const cached = await readSearchCache(key);
+    const cached = await readPageCache(key);
     if (cached !== undefined) {
       try {
-        return { pages: projectSearchPages(cached), cached: true };
+        return { pages: projectDocumentPages(cached), cached: true };
       } catch {
         // A malformed entry is replaced below.
       }
     }
   }
   const parseResult = await parseWithConfiguredOcr(request, liteparse);
-  const pages = projectSearchPages(parseResult.pages);
+  const pages = projectDocumentPages(parseResult.pages);
   // Skip caching when the file changed while it was being parsed.
-  if (key && key === (await cacheKey())) await writeSearchCache(key, pages);
+  if (key && key === (await cacheKey())) await writePageCache(key, pages);
   return { pages, cached: false };
 }
 
@@ -177,7 +179,7 @@ async function runSearch(request, liteparse) {
       fuzzy: /** @type {boolean} */ (request.fuzzy),
       maxResults: /** @type {number} */ (request.maxResults),
     };
-    const { pages, cached } = await loadSearchPages(request, liteparse);
+    const { pages, cached } = await loadDocumentPages(request, liteparse);
     return { pageCount: pages.length, ...searchPages(pages, queries, options), cached };
   } finally {
     await rm(stagingDir, { recursive: true, force: true });
