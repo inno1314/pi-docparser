@@ -18,6 +18,8 @@ export const MAX_RESULTS = 200;
 export const MAX_SEARCH_QUERIES = 20;
 export const MAX_SEARCH_QUERY_BYTES = 1024;
 export const SEARCH_OUTPUT_MAX_BYTES = 48 * 1024;
+export const MAX_SEARCH_DOCUMENTS = 100;
+export const MAX_SEARCH_FOLDER_ENTRIES = 10_000;
 
 export const MAX_PAGE_SELECTION_BYTES = 16 * 1024;
 export const MAX_PAGE_SELECTION_TOKENS = 1000;

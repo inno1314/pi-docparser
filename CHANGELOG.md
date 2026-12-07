@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - added per-query match totals and page lists that cover every match, fair sharing of `maxResults` between queries, multi-line hit boxes, and a report of pages without extractable text
 - added a private, bounded on-disk cache of parsed and OCRed page text shared by `document_parse` and `document_search`, so repeated work on an unchanged document skips parsing and OCR
 - marked each page in `document_parse` text output with a `--- page N ---` line
+- added folder search: `document_search` accepts a folder as `path`, searches up to 100 documents in it and its subfolders, reports matches per document, and skips documents that fail
 - made the tools self-describing for agents that see only tool descriptions and CLI help: `document_search` and `document_parse` descriptions say when to search instead of parsing and grepping, parse results point to `document_search`, and unmatched glob queries get hints to try `word*` or `fuzzy: true`
 
 ### Fixed

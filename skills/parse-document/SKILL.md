@@ -88,6 +88,8 @@ Use `document_search` when the user asks:
 
 Put all keywords for one document in a single call's `queries` array (up to 20), one keyword or phrase per item. When calling the tool from a command line, quote each multi-word phrase as one argument; unquoted words become separate queries. The document is parsed and OCRed once per call, and page text is cached, so a follow-up search of the same unchanged file is fast.
 
+When the user points at a folder rather than a file, pass the folder as `path`: every supported document in it (and its subfolders, up to 100) is searched, and the result says which documents match on which pages, which have none, and which could not be searched. Do not guess the file or open documents one by one.
+
 Choose `match` deliberately:
 
 - `glob` (default) matches whole words, ignoring case, accents, letter variants, and punctuation between words. Search a word's stem followed by `*` to catch all its inflected forms instead of listing them, `?` for one letter, and a standalone `*` for exactly one word between two others.

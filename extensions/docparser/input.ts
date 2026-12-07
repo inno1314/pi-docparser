@@ -1,6 +1,6 @@
 import { constants as fsConstants } from "node:fs";
-import { access, open, stat } from "node:fs/promises";
-import { extname, isAbsolute, resolve as resolvePath } from "node:path";
+import { access, open, readdir, stat } from "node:fs/promises";
+import { extname, isAbsolute, join, relative, resolve as resolvePath } from "node:path";
 import { homedir } from "node:os";
 
 import {
@@ -10,6 +10,8 @@ import {
   MAX_PAGE_SELECTION_EXPANSION,
   MAX_PAGE_SELECTION_TOKENS,
   MAX_SCREENSHOT_PAGES,
+  MAX_SEARCH_DOCUMENTS,
+  MAX_SEARCH_FOLDER_ENTRIES,
   MAX_SEARCH_QUERIES,
   MAX_SEARCH_QUERY_BYTES,
 } from "./constants.ts";
@@ -185,6 +187,65 @@ export async function resolveDocumentTarget(
     sourcePath,
     resolvedPath,
     inspection: await inspectInputFile(resolvedPath),
+  };
+}
+
+export interface SearchTarget {
+  sourcePath: string;
+  resolvedPath: string;
+  /** The path names a folder; `documents` holds its supported files. */
+  folder: boolean;
+  /** `sourcePath` is relative to the folder for folder targets. */
+  documents: Array<{ sourcePath: string; resolvedPath: string }>;
+}
+
+/**
+ * Resolves a search path to one document, or to every supported document in a
+ * folder and its subfolders. Hidden entries, Office lock files (~$…), and
+ * symbolic links inside the folder are skipped.
+ */
+export async function resolveSearchTarget(input: string, cwd: string): Promise<SearchTarget> {
+  const sourcePath = normalizeDocumentPathInput(input);
+  const resolvedPath = await resolveExistingPath(sourcePath, cwd);
+  const stats = await stat(resolvedPath).catch(() => undefined);
+  if (!stats?.isDirectory()) {
+    await ensureReadableFile(resolvedPath, sourcePath);
+    return { sourcePath, resolvedPath, folder: false, documents: [{ sourcePath, resolvedPath }] };
+  }
+
+  const files: string[] = [];
+  const pending = [resolvedPath];
+  let entries = 0;
+  for (let directory = pending.pop(); directory !== undefined; directory = pending.pop()) {
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      entries += 1;
+      if (entries > MAX_SEARCH_FOLDER_ENTRIES) {
+        throw new Error(
+          `Folder ${sourcePath} holds more than ${MAX_SEARCH_FOLDER_ENTRIES} entries. Pass a subfolder or a single document.`,
+        );
+      }
+      if (entry.name.startsWith(".") || entry.name.startsWith("~$")) continue;
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) pending.push(path);
+      else if (entry.isFile() && getInputCategory(extname(entry.name).toLowerCase()))
+        files.push(path);
+    }
+  }
+  if (files.length === 0) throw new Error(`Folder ${sourcePath} contains no supported documents.`);
+  if (files.length > MAX_SEARCH_DOCUMENTS) {
+    throw new Error(
+      `Folder ${sourcePath} contains ${files.length} documents; the limit is ${MAX_SEARCH_DOCUMENTS}. Pass a subfolder or a single document.`,
+    );
+  }
+  files.sort();
+  return {
+    sourcePath,
+    resolvedPath,
+    folder: true,
+    documents: files.map((file) => ({
+      sourcePath: relative(resolvedPath, file),
+      resolvedPath: file,
+    })),
   };
 }
 

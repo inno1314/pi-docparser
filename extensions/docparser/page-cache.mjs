@@ -19,8 +19,10 @@ import { join } from "node:path";
 /**
  * Private on-disk cache of projected document pages, shared by parse and
  * search, so repeated work on one document skips Office conversion, parsing,
- * and OCR. Entries are keyed by file identity (real path, size, inode, mtime,
- * ctime) and every setting that changes extracted text. Documents opened with
+ * and OCR. Entries are keyed by file identity (real path, size, inode, mtime)
+ * and every setting that changes extracted text. ctime is left out: macOS
+ * changes it when it only touches metadata such as extended attributes,
+ * which would miss the cache for unchanged files. Documents opened with
  * a password are never cached.
  */
 
@@ -77,7 +79,6 @@ export async function pageCacheKey(inputPath, config) {
     dev: String(stats.dev),
     ino: String(stats.ino),
     mtime: String(stats.mtimeNs),
-    ctime: String(stats.ctimeNs),
     ocrEnabled: config.ocrEnabled,
     ocrEngine: config.ocrEngine ?? "auto",
     ocrLanguage: config.ocrLanguage ?? null,

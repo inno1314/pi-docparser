@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import test from "node:test";
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -39,6 +39,8 @@ class FakeExecutor implements NativeExecutor {
   failure?: Error;
   screenshotFailure?: Error;
   searchResult?: NativeSearchResult;
+  /** Per input file name; an Error fails that document's job. */
+  searchResults = new Map<string, NativeSearchResult | Error>();
   screenshotFiles: Buffer[] = [Buffer.from("png")];
   waitForAbort = false;
 
@@ -71,7 +73,10 @@ class FakeExecutor implements NativeExecutor {
       };
     }
     if (job.operation === "search") {
+      const configured = this.searchResults.get(basename(job.inputPath));
+      if (configured instanceof Error) throw configured;
       return (
+        configured ??
         this.searchResult ?? {
           pageCount: 1,
           queries: job.queries.map(() => ({ total: 0, pages: [] })),
@@ -171,7 +176,7 @@ test("concurrent cross-kind tool calls share the native executor's single FIFO",
   ]);
   t.after(() => rm(parsed.details.outputDir, { recursive: true, force: true }));
   t.after(() => rm(screenshots.details.outputDir, { recursive: true, force: true }));
-  assert.equal(searched.details.hits.length, 0);
+  assert.equal(searched.details.documents[0].hits.length, 0);
   const events = (await readFile(logPath, "utf8")).trim().split("\n");
   assert.deepEqual(
     events
@@ -266,7 +271,7 @@ test("search shows the model per-query totals, coverage gaps, and every returned
   assert.match(text, /\[2\] "beta": no matches/);
   assert.match(text, /Hint: glob matches whole words only; add \* .*e\.g\. "beta\*"/);
   assert.match(text, /Hint: OCR text may contain misread letters; .*fuzzy: true/);
-  assert.match(text, /Pages without extractable text: 3\. .*OCR recognized no text/);
+  assert.match(text, /Pages without extractable text: 3; .*OCR recognized no text/);
   assert.match(text, /Returned 200 of 250 matches/);
   assert.match(text, /^Page 2 \(600\.0×800\.0\):$/m);
   assert.match(text, /^ {2}\[1\] 150\.0,0\.0 1\.0×1\.0 ocr 0\.50 ~ \| before 150 ⟦alpha⟧ after$/m);
@@ -289,10 +294,68 @@ test("search caps the hit list it shows the model and says so", async (t) => {
     queries: ["alpha", "beta"],
     maxResults: 200,
   });
-  assert.equal(result.details.hits.length, 200);
+  assert.equal(result.details.documents[0].hits.length, 200);
   assert.equal(result.details.outputTruncated, true);
   assert.match(result.content[0].text, /Hit list truncated at 48 KiB/);
   assert.ok(Buffer.byteLength(result.content[0].text) < 52 * 1024);
+});
+
+test("a folder path searches every supported document, shares maxResults, and skips failures", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "tools-search-folder-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await mkdir(join(directory, "sub"));
+  for (const name of ["a.pdf", "c.pdf", "sub/b.docx", ".hidden.pdf", "~$lock.docx", "notes.txt"])
+    await writeFile(join(directory, name), "%PDF-1.4\n");
+  const document = (pages: number[], totals: number[], hits: NativeSearchHit[]) => ({
+    pageCount: 2,
+    queries: totals.map((total) => ({ total, pages: total > 0 ? pages : [] })),
+    hits,
+    pages: pages.map((pageNum) => ({ pageNum, width: 600, height: 800 })),
+    emptyPages: [],
+    ocrPages: [],
+    truncatedByCount: false,
+    cached: false,
+  });
+  const fake = new FakeExecutor();
+  fake.searchResults.set(
+    "a.pdf",
+    document(
+      [1],
+      [3, 0],
+      [0, 1, 2].map((index) => ({ ...searchHit(index), pageNum: 1 })),
+    ),
+  );
+  fake.searchResults.set(
+    "c.pdf",
+    document([2], [0, 1], [{ ...searchHit(5), query: 1, pageNum: 2 }]),
+  );
+  fake.searchResults.set("b.docx", new Error("LibreOffice is not installed"));
+
+  const result = await execute(captureTools(fake).get("document_search")!, {
+    path: directory,
+    queries: ["alpha", "beta"],
+    maxResults: 2,
+  });
+  assert.deepEqual(
+    fake.calls.map((call) => (call.job as NativeSearchJob).inputPath.slice(directory.length + 1)),
+    ["a.pdf", "c.pdf", join("sub", "b.docx")],
+  );
+  const text: string = result.content[0].text;
+  assert.match(text, /Documents searched: 2 of 3 \(1 skipped\)/);
+  assert.match(text, /\[1\] "alpha": 3 matches in 1 document$/m);
+  assert.match(text, /\[2\] "beta": 1 match in 1 document$/m);
+  assert.match(text, /^ {2}a\.pdf: \[1\] 3 on pages 1$/m);
+  assert.match(text, /^ {2}c\.pdf: \[2\] 1 on pages 2$/m);
+  assert.match(text, /Skipped documents:\n {2}sub.b\.docx: LibreOffice is not installed/);
+  assert.match(text, /Returned 2 of 4 matches/);
+  assert.match(text, /^== a\.pdf\nPage 1 /m);
+  assert.match(text, /^== c\.pdf\nPage 2 /m);
+  assert.deepEqual(
+    result.details.documents.map((entry: { hits?: unknown[]; error?: string }) =>
+      entry.error ? "skipped" : entry.hits?.length,
+    ),
+    [1, 1, "skipped"],
+  );
 });
 
 test("screenshots inline only small PNGs and retain paths plus warnings for omitted files", async (t) => {

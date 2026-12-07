@@ -70,14 +70,24 @@ export interface DocumentParseDetails {
   warnings?: string[];
 }
 
-export interface DocumentSearchDetails extends Omit<NativeSearchResult, "queries"> {
+/** One searched document: its result with only the returned hits, or why it was skipped. */
+export type DocumentSearchFile =
+  | ({ sourcePath: string; resolvedPath: string } & NativeSearchResult)
+  | { sourcePath: string; resolvedPath: string; error: string };
+
+export interface DocumentSearchDetails {
   sourcePath: string;
   resolvedPath: string;
+  folder: boolean;
   queries: string[];
-  querySummaries: SearchQuerySummary[];
+  /** Per query, across every searched document. */
+  querySummaries: Array<{ total: number; documents: number }>;
   match: SearchMatchMode;
   caseSensitive: boolean;
   fuzzy: boolean;
+  documents: DocumentSearchFile[];
+  /** Some matches are not returned as detailed hits. */
+  truncatedByCount: boolean;
   outputTruncated: boolean;
   warnings?: string[];
 }

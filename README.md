@@ -107,6 +107,8 @@ document_search({
 
 All queries are searched in one pass. The result lists, per query, the total match count and every page with a match, then detailed hits grouped by page: the matched text with surrounding context, a bounding box in PDF points (origin at the page's top-left corner), one box per line for matches that wrap, and whether the text came from the native text layer or OCR.
 
+`path` may also name a folder. Every supported document in it and its subfolders is searched (at most 100 documents; hidden files, Office lock files, and symbolic links are skipped), each in its own isolated worker job. The result adds per-document match counts and pages, lists documents without matches, notes pages without text or a reached `maxPages` per document, and reports documents that could not be searched instead of failing the whole call. `maxResults` is then shared across documents and queries. The first search of a folder parses and OCRs every document; the page cache makes later searches fast.
+
 Matching modes (`match`):
 
 - `glob` (default): whole words. `*` matches any letters inside a word (`квант*` finds `квантовый`, `квантовой`), `?` matches one letter, and a standalone `*` matches any one word. Punctuation between words is ignored.
@@ -119,7 +121,7 @@ Native text yields exact word boxes. OCR text arrives as whole lines, so a match
 
 `maxResults` caps detailed hits, shared fairly between queries so a frequent keyword cannot crowd out rare ones. Match totals and page lists always cover every match on the searched pages.
 
-Parsed page text, including OCR output, is cached and shared by `document_parse` and `document_search`, so repeated work on an unchanged document skips parsing, Office conversion, and OCR: parsing a scan and then searching it OCRs it once. The cache lives in a private per-user directory (`$TMPDIR/pi-docparser-cache-<uid>`, mode `0700`; override with `PI_DOCPARSER_CACHE_DIR`). Its keys combine file identity (path, size, inode, modification and change times) with the OCR and page settings. Entries expire after seven days, the cache keeps at most 256 MiB, and the least recently used entries are evicted first. Password-protected documents are never cached. Deleting the directory is always safe.
+Parsed page text, including OCR output, is cached and shared by `document_parse` and `document_search`, so repeated work on an unchanged document skips parsing, Office conversion, and OCR: parsing a scan and then searching it OCRs it once. The cache lives in a private per-user directory (`$TMPDIR/pi-docparser-cache-<uid>`, mode `0700`; override with `PI_DOCPARSER_CACHE_DIR`). Its keys combine file identity (path, size, inode, and modification time) with the OCR and page settings. Entries expire after seven days, the cache keeps at most 256 MiB, and the least recently used entries are evicted first. Password-protected documents are never cached. Deleting the directory is always safe.
 
 ### Render pages for visual inspection
 
@@ -220,6 +222,7 @@ Requests are rejected rather than silently clamped.
 | OCR/rendering DPI (`dpi`)          | 150                                          | 72–300                                                            |
 | Search hits (`maxResults`)         | 50                                           | 1–200                                                             |
 | Search queries (`queries`)         | —                                            | 1–20 per call; each nonblank, 1 KiB UTF-8                         |
+| Documents per folder search        | —                                            | 100; at most 10,000 folder entries scanned                        |
 | Page-selection input               | —                                            | 16 KiB UTF-8, 1000 tokens, 1000 pages of pre-dedup expansion work |
 | Page number                        | —                                            | 1–4,294,967,295                                                   |
 | Screenshot selection               | page 1 for `document_screenshot`             | at most 4 explicit pages; no `all` or `*`                         |

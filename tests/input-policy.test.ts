@@ -13,6 +13,7 @@ import {
   MAX_PAGE_SELECTION_EXPANSION,
   MAX_PAGE_SELECTION_TOKENS,
   MAX_SCREENSHOT_PAGES,
+  MAX_SEARCH_DOCUMENTS,
   MAX_SEARCH_QUERIES,
   MAX_SEARCH_QUERY_BYTES,
 } from "../extensions/docparser/constants.ts";
@@ -20,6 +21,7 @@ import {
   parsePageSelection,
   resolveDocumentTarget,
   resolveScreenshotSelection,
+  resolveSearchTarget,
   validateSearchQueries,
 } from "../extensions/docparser/input.ts";
 import type { SearchOptions } from "../extensions/docparser/search-match.mjs";
@@ -120,6 +122,19 @@ test("search queries enforce count, nonblank, UTF-8 byte limits, and compile bef
   assert.throws(
     () => validateSearchQueries(["x"], { ...glob, match: "substring", fuzzy: true }),
     /fuzzy/,
+  );
+});
+
+test("folder search targets reject empty and oversized folders", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "input-search-folder-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(join(directory, "notes.txt"), "not a document");
+  await assert.rejects(resolveSearchTarget(directory, "/"), /contains no supported documents/);
+  for (let index = 0; index <= MAX_SEARCH_DOCUMENTS; index += 1)
+    await writeFile(join(directory, `doc-${index}.pdf`), "%PDF-1.4\n");
+  await assert.rejects(
+    resolveSearchTarget(directory, "/"),
+    new RegExp(`${MAX_SEARCH_DOCUMENTS + 1} documents; the limit is ${MAX_SEARCH_DOCUMENTS}`),
   );
 });
 

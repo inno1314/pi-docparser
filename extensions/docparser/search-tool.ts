@@ -14,32 +14,40 @@ import {
   MAX_PAGES,
   MAX_PAGE_SELECTION_BYTES,
   MAX_RESULTS,
+  MAX_SEARCH_DOCUMENTS,
   MAX_SEARCH_QUERIES,
   MAX_SEARCH_QUERY_BYTES,
   MIN_DPI,
   SEARCH_OUTPUT_MAX_BYTES,
 } from "./constants.ts";
 import { appendDoctorHint, isDependencySetupMessage } from "./deps.ts";
-import { resolveDocumentTarget, validateSearchQueries } from "./input.ts";
+import { resolveSearchTarget, validateSearchQueries } from "./input.ts";
 import {
   buildLiteParseConfig,
   getProvidedRemovedV1Options,
   getRemovedV1OptionsMessage,
 } from "./liteparse-config.ts";
 import { formatNativeExecutionError, NativeExecutionError } from "./native-executor.ts";
-import { SEARCH_MATCH_MODES } from "./search-match.mjs";
+import { fairShare, SEARCH_MATCH_MODES } from "./search-match.mjs";
 import type {
   DocumentSearchDetails,
+  DocumentSearchFile,
   NativeExecutor,
   NativeSearchHit,
+  NativeSearchResult,
   SearchPageSize,
   SearchRect,
 } from "./types.ts";
 
+type SearchedDocument = Extract<DocumentSearchFile, NativeSearchResult>;
+
 const PAGE_LIST_MAX_ENTRIES = 60;
+const UNMATCHED_LIST_MAX_ENTRIES = 30;
 
 export const DocumentSearchSchema = Type.Object({
-  path: Type.String({ description: "Path to the document file to search" }),
+  path: Type.String({
+    description: `Path to a document, or to a folder whose documents (including subfolders, at most ${MAX_SEARCH_DOCUMENTS}) are all searched`,
+  }),
   queries: Type.Array(
     Type.String({
       minLength: 1,
@@ -206,11 +214,11 @@ export function registerDocumentSearchTool(pi: ExtensionAPI, executor: NativeExe
     name: "document_search",
     label: "Document Search",
     description:
-      "Find where words occur in a local PDF, Word, PowerPoint, spreadsheet, or scanned document: every match with page number, position, and surrounding text. Prefer this over parsing and grepping. Pass all keywords and phrases at once in queries, one phrase per item. glob (default) matches whole words, ignoring case and accents; stem* matches every word form and a lone * any one word. match: substring finds fragments inside words; match: regex takes patterns. Scans are OCRed automatically; fuzzy: true tolerates OCR misreadings. Searches the first 100 pages unless maxPages (up to 1000) or targetPages is set.",
+      "Find where words occur in a local PDF, Word, PowerPoint, spreadsheet, or scanned document, or in every document of a folder: each match with file, page number, position, and surrounding text. Prefer this over parsing and grepping. Pass all keywords and phrases at once in queries, one phrase per item. glob (default) matches whole words, ignoring case and accents; stem* matches every word form and a lone * any one word. match: substring finds fragments inside words; match: regex takes patterns. Scans are OCRed automatically; fuzzy: true tolerates OCR misreadings. Searches the first 100 pages of each document unless maxPages (up to 1000) or targetPages is set.",
     promptSnippet:
       "Find keywords in documents (native text and OCR) and get page + bounding-box hits with context for citations.",
     promptGuidelines: [
-      "Use document_search when the user asks where text appears in a document or needs source/citation locations, instead of parsing the document and grepping the output.",
+      "Use document_search when the user asks where text appears in a document or needs source/citation locations, instead of parsing the document and grepping the output. When the user names a folder rather than a file, pass the folder as path instead of guessing which document holds the answer.",
       "Per-query totals and page lists cover every match; detailed hits are capped by maxResults and shared between queries. Raise maxResults or narrow targetPages when hits are truncated.",
       "Boxes are PDF points with a top-left origin. Boxes marked ~ are estimates inside an OCR line or word.",
       "When the result lists pages without extractable text, matches on those pages cannot be found: keep ocr on auto (do not pass ocr: off) or inspect them with document_screenshot.",
@@ -220,7 +228,7 @@ export function registerDocumentSearchTool(pi: ExtensionAPI, executor: NativeExe
     ],
     parameters: DocumentSearchSchema,
 
-    async execute(_toolCallId, rawParams, signal, _onUpdate, ctx) {
+    async execute(_toolCallId, rawParams, signal, onUpdate, ctx) {
       if (signal?.aborted) {
         return {
           content: [
@@ -243,44 +251,126 @@ export function registerDocumentSearchTool(pi: ExtensionAPI, executor: NativeExe
         if (!Number.isInteger(maxResults) || maxResults < 1 || maxResults > MAX_RESULTS) {
           throw new Error(`maxResults must be an integer between 1 and ${MAX_RESULTS}.`);
         }
-        const input = await resolveDocumentTarget(params.path, ctx.cwd);
+        const target = await resolveSearchTarget(params.path, ctx.cwd);
         const warnings: string[] = [];
         const parserConfig = buildLiteParseConfig(
           { ...params, format: "json", preserveSmallText: false },
           warnings,
         );
-        const result = await executor.execute(
-          {
-            operation: "search",
-            inputPath: input.resolvedPath,
-            stagingDir: join(tmpdir(), `pi-document-search-${randomUUID()}`),
-            queries,
-            match,
-            caseSensitive,
-            fuzzy,
-            maxResults,
-            config: parserConfig,
-          },
-          { signal },
-        );
 
-        const totalMatches = result.queries.reduce((sum, summary) => sum + summary.total, 0);
-        const lines = [
-          `Searched document: ${input.sourcePath}`,
-          `Resolved path: ${input.resolvedPath}`,
-          `Pages searched: ${result.pageCount}${result.cached ? " (page text reused from cache)" : ""}`,
-          `Match: ${match}, ${caseSensitive ? "case-sensitive" : "case-insensitive"}${fuzzy ? ", fuzzy" : ""}`,
-          "Queries:",
-        ];
-        result.queries.forEach((summary, index) => {
-          const label = `  [${index + 1}] ${JSON.stringify(queries[index])}`;
+        // One isolated worker job per document; in a folder, a failing document is skipped.
+        const searched: DocumentSearchFile[] = [];
+        for (const [index, document] of target.documents.entries()) {
+          if (target.folder) {
+            onUpdate?.({
+              content: [
+                {
+                  type: "text",
+                  text: `Searching ${index + 1}/${target.documents.length}: ${document.sourcePath}`,
+                },
+              ],
+              details: {},
+            });
+          }
+          try {
+            const result = await executor.execute(
+              {
+                operation: "search",
+                inputPath: document.resolvedPath,
+                stagingDir: join(tmpdir(), `pi-document-search-${randomUUID()}`),
+                queries,
+                match,
+                caseSensitive,
+                fuzzy,
+                maxResults,
+                config: parserConfig,
+              },
+              { signal },
+            );
+            searched.push({ ...document, ...result });
+          } catch (error) {
+            const stopped =
+              error instanceof NativeExecutionError &&
+              (error.code === "cancelled" || error.code === "disposed");
+            if (!target.folder || stopped) throw error;
+            searched.push({ ...document, error: buildFriendlyErrorMessage(error) });
+          }
+        }
+
+        // Share maxResults fairly across every (document, query) pair.
+        const groups = searched.flatMap((document) =>
+          "error" in document
+            ? []
+            : queries.map((_, query) => document.hits.filter((hit) => hit.query === query)),
+        );
+        const allocation = fairShare(
+          groups.map((hits) => hits.length),
+          maxResults,
+        );
+        const kept = new Set(groups.flatMap((hits, index) => hits.slice(0, allocation[index])));
+        const documents = searched.map((document) =>
+          "error" in document
+            ? document
+            : { ...document, hits: document.hits.filter((hit) => kept.has(hit)) },
+        );
+        const results = documents.filter(
+          (document): document is SearchedDocument => !("error" in document),
+        );
+        const skipped = documents.filter((document) => "error" in document);
+        const querySummaries = queries.map((_, query) => ({
+          total: results.reduce((sum, result) => sum + result.queries[query].total, 0),
+          documents: results.filter((result) => result.queries[query].total > 0).length,
+        }));
+        const totalMatches = querySummaries.reduce((sum, summary) => sum + summary.total, 0);
+        const returned = results.reduce((sum, result) => sum + result.hits.length, 0);
+        const effectiveMaxPages = params.maxPages ?? DEFAULT_MAX_PAGES;
+        const stoppedAtMaxPages = (result: SearchedDocument) =>
+          !params.targetPages && result.pageCount >= effectiveMaxPages;
+        const emptyPagesNote = (result: SearchedDocument) =>
+          `pages without extractable text: ${formatPageRanges(result.emptyPages)}; matches there cannot be found. ${
+            parserConfig.ocrEnabled
+              ? "OCR recognized no text there; inspect them with document_screenshot."
+              : 'Retry without ocr: "off" to OCR them.'
+          }`;
+
+        const matchLine = `Match: ${match}, ${caseSensitive ? "case-sensitive" : "case-insensitive"}${fuzzy ? ", fuzzy" : ""}`;
+        const lines: string[] = [];
+        if (target.folder) {
           lines.push(
-            summary.total === 0
-              ? `${label}: no matches`
-              : `${label}: ${summary.total} match${summary.total === 1 ? "" : "es"} on ${summary.pages.length} page${summary.pages.length === 1 ? "" : "s"}: ${formatPageRanges(summary.pages)}`,
+            `Searched folder: ${target.sourcePath}`,
+            `Resolved path: ${target.resolvedPath}`,
+            `Documents searched: ${results.length} of ${documents.length}${skipped.length > 0 ? ` (${skipped.length} skipped)` : ""}`,
+            matchLine,
+            "Queries:",
           );
-        });
-        const unmatched = queries.filter((_, index) => result.queries[index].total === 0);
+          querySummaries.forEach((summary, index) => {
+            const label = `  [${index + 1}] ${JSON.stringify(queries[index])}`;
+            lines.push(
+              summary.total === 0
+                ? `${label}: no matches`
+                : `${label}: ${summary.total} match${summary.total === 1 ? "" : "es"} in ${summary.documents} document${summary.documents === 1 ? "" : "s"}`,
+            );
+          });
+        } else {
+          const [result] = results;
+          lines.push(
+            `Searched document: ${target.sourcePath}`,
+            `Resolved path: ${target.resolvedPath}`,
+            `Pages searched: ${result.pageCount}${result.cached ? " (page text reused from cache)" : ""}`,
+            matchLine,
+            "Queries:",
+          );
+          result.queries.forEach((summary, index) => {
+            const label = `  [${index + 1}] ${JSON.stringify(queries[index])}`;
+            lines.push(
+              summary.total === 0
+                ? `${label}: no matches`
+                : `${label}: ${summary.total} match${summary.total === 1 ? "" : "es"} on ${summary.pages.length} page${summary.pages.length === 1 ? "" : "s"}: ${formatPageRanges(summary.pages)}`,
+            );
+          });
+        }
+
+        const unmatched = queries.filter((_, index) => querySummaries[index].total === 0);
         if (match === "glob" && unmatched.length > 0) {
           const bare = unmatched.find((query) => !/[*?]/u.test(query));
           if (bare) {
@@ -293,32 +383,77 @@ export function registerDocumentSearchTool(pi: ExtensionAPI, executor: NativeExe
               `Hint: glob matches whole words only; add * for other word forms, e.g. ${JSON.stringify(forms)}.`,
             );
           }
-          if (!fuzzy && result.ocrPages.length > 0) {
+          if (!fuzzy && results.some((result) => result.ocrPages.length > 0)) {
             lines.push(
               "Hint: OCR text may contain misread letters; retry the unmatched queries with fuzzy: true.",
             );
           }
         }
-        if (result.ocrPages.length > 0)
-          lines.push(`OCR text used on pages: ${formatPageRanges(result.ocrPages)}`);
-        if (result.emptyPages.length > 0) {
-          lines.push(
-            `Pages without extractable text: ${formatPageRanges(result.emptyPages)}. Matches on these pages cannot be found. ${
-              parserConfig.ocrEnabled
-                ? "OCR recognized no text there; inspect them with document_screenshot."
-                : 'Retry without ocr: "off" to OCR them.'
-            }`,
+
+        if (target.folder) {
+          const matched = results.filter((result) =>
+            result.queries.some((query) => query.total > 0),
           );
+          if (matched.length > 0) {
+            lines.push("Documents with matches:");
+            for (const result of matched) {
+              const counts = result.queries
+                .map((summary, index) =>
+                  summary.total === 0
+                    ? undefined
+                    : `[${index + 1}] ${summary.total} on pages ${formatPageRanges(summary.pages)}`,
+                )
+                .filter(Boolean)
+                .join("; ");
+              lines.push(`  ${result.sourcePath}: ${counts}`);
+            }
+          }
+          const unmatchedDocuments = results.filter((result) => !matched.includes(result));
+          if (unmatchedDocuments.length > 0) {
+            const names = unmatchedDocuments.map((result) => result.sourcePath);
+            const listed = names.slice(0, UNMATCHED_LIST_MAX_ENTRIES).join(", ");
+            const more = names.length - UNMATCHED_LIST_MAX_ENTRIES;
+            lines.push(
+              `Documents without matches (${names.length}): ${listed}${more > 0 ? `, … (${more} more)` : ""}`,
+            );
+          }
+          const notes = results.flatMap((result) => [
+            ...(result.emptyPages.length > 0
+              ? [`  ${result.sourcePath}: ${emptyPagesNote(result)}`]
+              : []),
+            ...(stoppedAtMaxPages(result)
+              ? [`  ${result.sourcePath}: stopped at the maxPages limit (${effectiveMaxPages})`]
+              : []),
+          ]);
+          if (notes.length > 0) {
+            lines.push("Coverage gaps:", ...notes);
+            if (results.some(stoppedAtMaxPages))
+              lines.push(
+                `Increase maxPages (maximum ${MAX_PAGES}) or pass targetPages to search further.`,
+              );
+          }
+          if (skipped.length > 0) {
+            lines.push("Skipped documents:");
+            for (const document of skipped)
+              lines.push(`  ${document.sourcePath}: ${document.error}`);
+          }
+        } else {
+          const [result] = results;
+          if (result.ocrPages.length > 0)
+            lines.push(`OCR text used on pages: ${formatPageRanges(result.ocrPages)}`);
+          if (result.emptyPages.length > 0) {
+            const note = emptyPagesNote(result);
+            lines.push(`${note[0].toUpperCase()}${note.slice(1)}`);
+          }
+          if (stoppedAtMaxPages(result)) {
+            lines.push(
+              `Note: Search stopped at the maxPages limit (${effectiveMaxPages}). If the document has more pages, increase maxPages (maximum ${MAX_PAGES}) or pass targetPages.`,
+            );
+          }
         }
-        const effectiveMaxPages = params.maxPages ?? DEFAULT_MAX_PAGES;
-        if (!params.targetPages && result.pageCount >= effectiveMaxPages) {
+        if (returned < totalMatches) {
           lines.push(
-            `Note: Search stopped at the maxPages limit (${effectiveMaxPages}). If the document has more pages, increase maxPages (maximum ${MAX_PAGES}) or pass targetPages.`,
-          );
-        }
-        if (result.truncatedByCount) {
-          lines.push(
-            `Returned ${result.hits.length} of ${totalMatches} matches as detailed hits; maxResults (${maxResults}) is shared between queries. Raise maxResults or narrow targetPages for the rest.`,
+            `Returned ${returned} of ${totalMatches} matches as detailed hits; maxResults (${maxResults}) is shared between ${target.folder ? "documents and " : ""}queries. Raise maxResults or narrow ${target.folder ? "path or " : ""}targetPages for the rest.`,
           );
         }
         if (warnings.length > 0) {
@@ -327,8 +462,15 @@ export function registerDocumentSearchTool(pi: ExtensionAPI, executor: NativeExe
         }
 
         let outputTruncated = false;
-        if (result.hits.length > 0) {
-          const hitList = truncateHead(formatHits(result.hits, result.pages), {
+        if (returned > 0) {
+          const blocks = results
+            .filter((result) => result.hits.length > 0)
+            .map((result) =>
+              target.folder
+                ? `== ${result.sourcePath}\n${formatHits(result.hits, result.pages)}`
+                : formatHits(result.hits, result.pages),
+            );
+          const hitList = truncateHead(blocks.join("\n"), {
             maxLines: Number.MAX_SAFE_INTEGER,
             maxBytes: SEARCH_OUTPUT_MAX_BYTES,
           });
@@ -344,20 +486,16 @@ export function registerDocumentSearchTool(pi: ExtensionAPI, executor: NativeExe
         }
 
         const details: DocumentSearchDetails = {
-          sourcePath: input.sourcePath,
-          resolvedPath: input.resolvedPath,
+          sourcePath: target.sourcePath,
+          resolvedPath: target.resolvedPath,
+          folder: target.folder,
           queries,
-          querySummaries: result.queries,
+          querySummaries,
           match,
           caseSensitive,
           fuzzy,
-          pageCount: result.pageCount,
-          hits: result.hits,
-          pages: result.pages,
-          emptyPages: result.emptyPages,
-          ocrPages: result.ocrPages,
-          truncatedByCount: result.truncatedByCount,
-          cached: result.cached,
+          documents,
+          truncatedByCount: returned < totalMatches,
           outputTruncated,
           warnings: warnings.length > 0 ? warnings : undefined,
         };
