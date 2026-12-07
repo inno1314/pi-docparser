@@ -41,6 +41,8 @@ Office files, including PPTX presentations, are accepted directly. The worker co
 
 The Node floor, safer defaults and hard limits, removal of all-page screenshot behavior, bounded result details, and stable projected JSON are 4.0.0 breaking changes.
 
+5.0.0 replaces `document_search`'s single `phrase` with `queries` and `match` modes; see the changelog.
+
 ## Installation
 
 Install directly with Pi:

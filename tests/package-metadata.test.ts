@@ -15,7 +15,7 @@ const packageMetadata = JSON.parse(
 ) as PackageMetadata;
 
 test("package metadata pins the supported runtime and dependency baseline", () => {
-  assert.equal(packageMetadata.version, "4.0.0");
+  assert.equal(packageMetadata.version, "5.0.0");
   assert.equal(packageMetadata.dependencies["@llamaindex/liteparse"], "2.10.1");
   assert.equal(packageMetadata.devDependencies["@earendil-works/pi-ai"], "0.83.0");
   assert.equal(packageMetadata.devDependencies["@earendil-works/pi-coding-agent"], "0.83.0");
