@@ -86,11 +86,11 @@ Use `document_search` when the user asks:
 - to find all mentions of a word, phrase, or term family
 - to identify pages that should be inspected visually
 
-Put all keywords for one document in a single call's `queries` array (up to 20). The document is parsed and OCRed once per call, and page text is cached, so a follow-up search of the same unchanged file is fast.
+Put all keywords for one document in a single call's `queries` array (up to 20), one keyword or phrase per item. When calling the tool from a command line, quote each multi-word phrase as one argument; unquoted words become separate queries. The document is parsed and OCRed once per call, and page text is cached, so a follow-up search of the same unchanged file is fast.
 
 Choose `match` deliberately:
 
-- `glob` (default) matches whole words, ignoring case, accents, punctuation between words, and `ё`/`е`. Use `word*` for word forms (`ключ*` finds `ключа`, `ключей`), `?` for one letter, and a standalone `*` for any one word (`протокол * ключ*`).
+- `glob` (default) matches whole words, ignoring case, accents, letter variants, and punctuation between words. Search a word's stem followed by `*` to catch all its inflected forms instead of listing them, `?` for one letter, and a standalone `*` for exactly one word between two others.
 - `substring` matches fragments inside words and symbol-heavy text such as file names or formulas.
 - `regex` takes a JavaScript regular expression on the original text. Use `(?<!\p{L})` rather than `\b` for non-Latin word boundaries.
 

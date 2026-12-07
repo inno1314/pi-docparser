@@ -49,13 +49,13 @@ export const DocumentSearchSchema = Type.Object({
     {
       minItems: 1,
       maxItems: MAX_SEARCH_QUERIES,
-      description: `Keywords to find, searched together in one pass over the document (1-${MAX_SEARCH_QUERIES}). Each hit names the query it matched.`,
+      description: `Keywords to find, searched together in one pass over the document (1-${MAX_SEARCH_QUERIES}). Each item is one query, and an item with several words is a phrase matched in order; on a command line, quote each phrase as one argument. Each hit names the query it matched.`,
     },
   ),
   match: Type.Optional(
     StringEnum(SEARCH_MATCH_MODES, {
       description:
-        'How queries match (default: glob). glob: whole words, ignoring punctuation between words; "*" matches any letters inside a word (квант* finds квантовый, квантовой), "?" one letter, a lone "*" any one word. substring: literal text anywhere, including inside words and symbols. regex: JavaScript regular expression (u and m flags) on the original text; \\b is ASCII-only, use (?<!\\p{L}) instead. Glob and substring ignore case (unless caseSensitive), treat ё as е, ignore accents, and match across line breaks and hyphenated word breaks.',
+        'How queries match (default: glob). glob: whole words, ignoring punctuation between words; "*" matches any letters inside a word, so stem* finds every inflected form of a word; "?" matches one letter; a lone "*" matches exactly one word. substring: literal text anywhere, including inside words and symbols. regex: JavaScript regular expression (u and m flags) on the original text; \\b is ASCII-only, use (?<!\\p{L}) instead. Glob and substring ignore case (unless caseSensitive), accents, and letter variants, and match across line breaks and hyphenated word breaks.',
     }),
   ),
   caseSensitive: Type.Optional(
@@ -206,7 +206,7 @@ export function registerDocumentSearchTool(pi: ExtensionAPI, executor: NativeExe
     name: "document_search",
     label: "Document Search",
     description:
-      "Find where words occur in a local PDF, Word, PowerPoint, spreadsheet, or scanned document: every match with page number, position, and surrounding text. Prefer this over parsing and grepping. Pass all keywords at once in queries. glob (default) matches whole words, ignoring case and ё/е; word* matches word forms (ключ* finds ключа, ключей) and a lone * any one word. match: substring finds fragments inside words; match: regex takes patterns. Scans are OCRed automatically; fuzzy: true tolerates OCR misreadings. Searches the first 100 pages unless maxPages (up to 1000) or targetPages is set.",
+      "Find where words occur in a local PDF, Word, PowerPoint, spreadsheet, or scanned document: every match with page number, position, and surrounding text. Prefer this over parsing and grepping. Pass all keywords and phrases at once in queries, one phrase per item. glob (default) matches whole words, ignoring case and accents; stem* matches every word form and a lone * any one word. match: substring finds fragments inside words; match: regex takes patterns. Scans are OCRed automatically; fuzzy: true tolerates OCR misreadings. Searches the first 100 pages unless maxPages (up to 1000) or targetPages is set.",
     promptSnippet:
       "Find keywords in documents (native text and OCR) and get page + bounding-box hits with context for citations.",
     promptGuidelines: [
