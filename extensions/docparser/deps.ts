@@ -1,9 +1,8 @@
 import { truncateTail } from "@earendil-works/pi-coding-agent";
 import { spawn } from "node:child_process";
-import { constants as fsConstants } from "node:fs";
-import { access } from "node:fs/promises";
 
 import { DOCTOR_COMMAND, INSTALL_COMMAND_TIMEOUT_MS } from "./constants.ts";
+import { LIBREOFFICE_UNAVAILABLE, probeLibreOffice } from "./office-conversion.mjs";
 import type {
   DependencyDiagnosis,
   DependencyName,
@@ -48,7 +47,13 @@ const LINUX_MANAGERS: Array<{ id: PackageManagerId; label: string }> = [
   { id: "zypper", label: "zypper" },
   { id: "apk", label: "apk" },
 ];
-const DEPENDENCY_SETUP_PATTERNS = ["LibreOffice is not installed"];
+const DEPENDENCY_SETUP_PATTERNS = [
+  LIBREOFFICE_UNAVAILABLE,
+  "Unable to start LibreOffice",
+  "DocParser requires Node.js",
+  "Unable to launch DocParser's Node.js worker",
+  "Unable to load LiteParse",
+];
 
 async function spawnSucceeded(command: string, args: string[]): Promise<boolean> {
   return new Promise((resolve) => {
@@ -64,34 +69,6 @@ async function spawnSucceeded(command: string, args: string[]): Promise<boolean>
 
 async function runBinaryLookup(binary: string): Promise<boolean> {
   return spawnSucceeded(process.platform === "win32" ? "where" : "which", [binary]);
-}
-
-async function isExecutablePathAvailable(filePath: string): Promise<boolean> {
-  try {
-    await access(filePath, process.platform === "win32" ? fsConstants.F_OK : fsConstants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function findFirstAvailableCommand(
-  commandNames: string[],
-  candidatePaths: string[] = [],
-): Promise<string | undefined> {
-  for (const commandName of commandNames) {
-    if (await runBinaryLookup(commandName)) {
-      return commandName;
-    }
-  }
-
-  for (const candidatePath of candidatePaths) {
-    if (await isExecutablePathAvailable(candidatePath)) {
-      return candidatePath;
-    }
-  }
-
-  return undefined;
 }
 
 function getPackageNames(manager: PackageManagerId, dependencyNames: DependencyName[]): string[] {
@@ -135,6 +112,14 @@ function createDisplayCommand(manager: PackageManagerId, dependencyName: Depende
     return buildCommandDisplay("brew", ["install", "--cask", PACKAGE_NAMES.brew[dependencyName]]);
   }
 
+  if (manager === "winget") {
+    return buildCommandDisplay("winget", [
+      "install",
+      "-e",
+      "--id",
+      PACKAGE_NAMES.winget[dependencyName],
+    ]);
+  }
   if (manager === "choco") {
     return buildCommandDisplay("choco", ["install", PACKAGE_NAMES.choco[dependencyName]]);
   }
@@ -142,22 +127,18 @@ function createDisplayCommand(manager: PackageManagerId, dependencyName: Depende
   return buildCommandDisplay(manager, ["install", PACKAGE_NAMES[manager][dependencyName]]);
 }
 
-function buildGuidedInstallMessage(
-  dependencyName: DependencyName,
-  summary: string,
-  options: { requiredForFileType?: string } = {},
-): string {
+function buildGuidedInstallMessage(dependencyName: DependencyName, summary: string): string {
   const macCommand = createDisplayCommand("brew", dependencyName);
   const ubuntuCommand = createDisplayCommand("apt-get", dependencyName);
-  const windowsCommand = createDisplayCommand("choco", dependencyName);
-  const requirement = options.requiredForFileType
-    ? ` to convert ${options.requiredForFileType} files`
-    : "";
-
-  return `${summary}${requirement}. On macOS: ${macCommand}, On Ubuntu: ${ubuntuCommand}, On Windows: ${windowsCommand}`;
+  const wingetCommand = createDisplayCommand("winget", dependencyName);
+  const chocoCommand = createDisplayCommand("choco", dependencyName);
+  return `${summary}. On macOS: ${macCommand}. On Ubuntu: ${ubuntuCommand}. On Windows: ${wingetCommand} or ${chocoCommand}.`;
 }
 
 function getLinuxInstallArgs(managerId: PackageManagerId, packageNames: string[]): string[] {
+  if (managerId === "apt-get") {
+    return ["install", "-y", ...packageNames];
+  }
   if (managerId === "pacman") {
     return ["-Sy", "--noconfirm", ...packageNames];
   }
@@ -285,35 +266,19 @@ const DEPENDENCY_METADATA: Record<
   {
     label: string;
     summary: string;
-    findCommand: () => Promise<string | undefined>;
-    getMissingMessage: (inspection?: InputInspection) => string;
+    findCommand: () => Promise<string>;
+    getMissingMessage: () => string;
   }
 > = {
   libreoffice: {
     label: "LibreOffice",
     summary:
       "Needed for Office documents and spreadsheets such as DOCX, PPTX, XLSX, CSV, and similar formats.",
-    findCommand: () =>
-      findFirstAvailableCommand(
-        ["libreoffice", "soffice"],
-        process.platform === "darwin"
-          ? [
-              "/Applications/LibreOffice.app/Contents/MacOS/soffice",
-              "/Applications/LibreOffice.app/Contents/MacOS/libreoffice",
-            ]
-          : process.platform === "win32"
-            ? [
-                "C:\\Program Files\\LibreOffice\\program\\soffice.exe",
-                "C:\\Program Files\\LibreOffice\\program\\libreoffice.exe",
-                "C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe",
-                "C:\\Program Files (x86)\\LibreOffice\\program\\libreoffice.exe",
-              ]
-            : [],
-      ),
+    findCommand: probeLibreOffice,
     getMissingMessage: () =>
       buildGuidedInstallMessage(
         "libreoffice",
-        "LibreOffice is not installed. Please install LibreOffice to convert office documents",
+        `${LIBREOFFICE_UNAVAILABLE}. Office conversion requires a working LibreOffice installation`,
       ),
   },
 };
@@ -332,26 +297,28 @@ export async function diagnoseDependencies(
   inspection?: InputInspection,
 ): Promise<DependencyDiagnosis[]> {
   const relevantDependencies = getRelevantDependencyNames(inspection);
-  const detectedCommands = await Promise.all(
-    DEPENDENCY_NAMES.map((dependencyName) => DEPENDENCY_METADATA[dependencyName].findCommand()),
+  return Promise.all(
+    DEPENDENCY_NAMES.map(async (name) => {
+      const metadata = DEPENDENCY_METADATA[name];
+      const details = {
+        name,
+        label: metadata.label,
+        relevant: relevantDependencies.has(name),
+        summary: metadata.summary,
+        missingMessage: metadata.getMissingMessage(),
+      };
+      try {
+        const detectedCommand = await metadata.findCommand();
+        return { ...details, installed: true, detectedCommand };
+      } catch (error) {
+        return {
+          ...details,
+          installed: false,
+          failure: error instanceof Error ? error.message : String(error),
+        };
+      }
+    }),
   );
-
-  return DEPENDENCY_NAMES.map((dependencyName, index) => ({
-    name: dependencyName,
-    label: DEPENDENCY_METADATA[dependencyName].label,
-    installed: Boolean(detectedCommands[index]),
-    detectedCommand: detectedCommands[index],
-    relevant: relevantDependencies.has(dependencyName),
-    summary: DEPENDENCY_METADATA[dependencyName].summary,
-    missingMessage: DEPENDENCY_METADATA[dependencyName].getMissingMessage(inspection),
-  }));
-}
-
-export async function getMissingHostDependencyMessage(
-  inspection: InputInspection,
-): Promise<string | undefined> {
-  const diagnoses = await diagnoseDependencies(inspection);
-  return diagnoses.find((diagnosis) => diagnosis.relevant && !diagnosis.installed)?.missingMessage;
 }
 
 export function isDependencySetupMessage(message: string): boolean {

@@ -1,16 +1,22 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import test, { type TestContext } from "node:test";
+
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
 import { DOCTOR_COMMAND } from "../extensions/docparser/constants.ts";
 import {
   appendDoctorHint,
   buildInstallStrategies,
-  diagnoseDependencies,
-  getMissingHostDependencyMessage,
   getPreferredStrategies,
   getRelevantDependencyNames,
   isDependencySetupMessage,
 } from "../extensions/docparser/deps.ts";
+import { registerDoctorCommand } from "../extensions/docparser/doctor.ts";
+import { probeNativeWorker } from "../extensions/docparser/native-executor.ts";
 import type {
   DependencyDiagnosis,
   InputCategory,
@@ -59,33 +65,82 @@ test("only Office and spreadsheet inputs require a host dependency", () => {
   }
 });
 
-test("dependency diagnostics expose LibreOffice guidance only", async () => {
-  const [officeDiagnoses, imageDiagnoses] = await Promise.all([
-    diagnoseDependencies(inspection("office")),
-    diagnoseDependencies(inspection("image")),
-  ]);
+function setEnv(t: TestContext, key: string, value: string) {
+  const previous = process.env[key];
+  process.env[key] = value;
+  t.after(() => {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  });
+}
 
-  assert.equal(officeDiagnoses.length, 1);
-  assert.equal(officeDiagnoses[0].name, "libreoffice");
-  assert.equal(officeDiagnoses[0].label, "LibreOffice");
-  assert.equal(officeDiagnoses[0].relevant, true);
-  assert.match(officeDiagnoses[0].missingMessage, /LibreOffice is not installed/);
-  assert.match(officeDiagnoses[0].missingMessage, /brew install --cask libreoffice/);
-  assert.match(officeDiagnoses[0].missingMessage, /apt-get install libreoffice/);
-  assert.match(officeDiagnoses[0].missingMessage, /choco install libreoffice-fresh/);
+async function doctorReport() {
+  let handler: ((args: string, ctx: ExtensionCommandContext) => Promise<void>) | undefined;
+  const pi = {
+    registerCommand: (_name: string, command: { handler: typeof handler }) => {
+      handler = command.handler;
+    },
+  } as unknown as ExtensionAPI;
+  registerDoctorCommand(pi);
+  const notifications: string[] = [];
+  const ctx = {
+    hasUI: true,
+    cwd: process.cwd(),
+    waitForIdle: async () => {},
+    ui: { notify: (message: string) => notifications.push(message) },
+  } as unknown as ExtensionCommandContext;
+  const pdf = fileURLToPath(new URL("../assets/diagnostic.pdf", import.meta.url));
+  await handler!(`"${pdf}"`, ctx);
+  return notifications.join("\n");
+}
 
-  assert.equal(imageDiagnoses.length, 1);
-  assert.equal(imageDiagnoses[0].name, "libreoffice");
-  assert.equal(imageDiagnoses[0].relevant, false);
+test("doctor verifies a working worker without requiring LibreOffice for a PDF", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "docparser-doctor-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  setEnv(t, "PI_DOCPARSER_LIBREOFFICE_PATH", join(directory, "not-installed"));
+  const report = await doctorReport();
+  assert.match(report, /All required checks passed/);
+  assert.match(report, /Node\.js \/ LiteParse worker: OK/);
+  assert.match(report, /LibreOffice: unavailable — optional for this input/);
+  assert.match(report, /PI_DOCPARSER_LIBREOFFICE_PATH points to/);
 });
 
-test("image and PDF inputs bypass host dependency preflight", async () => {
-  assert.equal(await getMissingHostDependencyMessage(inspection("image")), undefined);
-  assert.equal(await getMissingHostDependencyMessage(inspection("pdf")), undefined);
+test("doctor reports a missing Node executable instead of reporting a healthy PDF setup", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "docparser-missing-node-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  setEnv(t, "PI_DOCPARSER_NODE_PATH", join(directory, "not-installed"));
+  const report = await doctorReport();
+  assert.match(report, /Action needed/);
+  assert.match(report, /Node\.js \/ LiteParse worker: failed/);
+  assert.match(report, /Unable to launch DocParser's Node\.js worker.*not-installed/);
+  assert.doesNotMatch(report, /All required checks passed/);
+  if (process.platform === "win32") {
+    assert.match(report, /winget install -e --id OpenJS\.NodeJS\.LTS/);
+  }
 });
 
-test("setup-error recognition and doctor hints apply only to LibreOffice", () => {
-  assert.equal(isDependencySetupMessage("LibreOffice is not installed"), true);
+test("doctor exposes an unusable LiteParse installation even when Node runs", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "docparser-missing-native-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const preload = join(directory, "preload.mjs");
+  await writeFile(
+    preload,
+    `import { register } from "node:module";
+const hook = 'export function resolve(id, context, next) { if (id === "@llamaindex/liteparse") throw new Error("Missing native dependency"); return next(id, context); }';
+register('data:text/javascript,' + encodeURIComponent(hook), import.meta.url);
+`,
+  );
+  const args = [process.env.NODE_OPTIONS, `--import=${pathToFileURL(preload).href}`];
+  setEnv(t, "NODE_OPTIONS", args.filter(Boolean).join(" "));
+  await assert.rejects(probeNativeWorker(), /Unable to load LiteParse.*Missing native dependency/);
+});
+
+test("document operations suggest doctor for runtime dependency failures", () => {
+  assert.equal(
+    isDependencySetupMessage("LibreOffice is not installed or its executable was not found"),
+    true,
+  );
+  assert.equal(isDependencySetupMessage("Unable to load LiteParse for win32/x64"), true);
   assert.equal(isDependencySetupMessage("ImageMagick is not installed"), false);
   assert.match(appendDoctorHint("LibreOffice is not installed"), new RegExp(DOCTOR_COMMAND));
 });

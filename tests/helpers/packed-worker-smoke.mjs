@@ -23,7 +23,7 @@ const request = {
   version: protocol.PROTOCOL_VERSION,
   operation: "parse",
   jobId,
-  inputPath: join(consumerRoot, "minimal.pdf"),
+  inputPath: join(packageRoot, "assets", "diagnostic.pdf"),
   stagingDir,
   outputPath,
   config: {

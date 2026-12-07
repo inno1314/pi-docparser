@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { once } from "node:events";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -14,6 +16,7 @@ import {
   validateWorkerResponse,
 } from "./native-protocol.mjs";
 import { STDERR_TAIL_MAX_BYTES, WORKER_TIMEOUT_MS } from "./constants.ts";
+import { nativeWorkerExecutable, nodeSetupHint } from "./native-runtime.mjs";
 import type {
   NativeExecuteOptions,
   NativeExecutor,
@@ -213,20 +216,6 @@ async function terminateWindowsTree(
   return waitUntil(() => closeState.closed && taskkillClosed, deadline);
 }
 
-function sanitizedExecArgv(): string[] {
-  // The worker is plain ESM and needs none of the parent's test loaders, inspectors,
-  // eval flags, or type-stripping options.
-  return [];
-}
-
-function nativeWorkerExecutable(): string {
-  // LiteParse, LibreOffice, and the worker's fd-based protocol are validated under Node.
-  // Oh My Pi may host extensions in Bun, so never use Bun's executable to launch this Node worker.
-  return !process.versions.bun && process.release?.name === "node"
-    ? process.execPath
-    : process.env.PI_DOCPARSER_NODE_PATH?.trim() || "node";
-}
-
 class NativeExecutorImpl implements NativeExecutor {
   private readonly workerUrl: URL | string;
   private readonly timeoutMs: number;
@@ -398,7 +387,8 @@ class NativeExecutorImpl implements NativeExecutor {
     let teardownPromise: Promise<boolean> | undefined;
     let responseError: unknown;
 
-    const child = spawn(nativeWorkerExecutable(), [...sanitizedExecArgv(), workerPath], {
+    const executable = nativeWorkerExecutable();
+    const child = spawn(executable, [workerPath], {
       stdio: ["ignore", "pipe", "pipe", "pipe", "pipe"],
       detached: process.platform !== "win32",
       windowsHide: true,
@@ -450,9 +440,17 @@ class NativeExecutorImpl implements NativeExecutor {
       });
     });
 
-    child.once("error", (error) => {
-      trigger(new NativeCrashError(`Failed to launch native worker: ${error.message}`), false);
-    });
+    try {
+      await once(child, "spawn");
+    } catch (error) {
+      await closePromise;
+      const launchError = error as NodeJS.ErrnoException;
+      const hint =
+        launchError.code === "ENOENT" || launchError.code === "EACCES" ? ` ${nodeSetupHint()}` : "";
+      throw new NativeCrashError(
+        `Unable to launch DocParser's Node.js worker using "${executable}": ${launchError.message}.${hint}`,
+      );
+    }
     child.stdout?.resume();
     child.stderr?.on("data", (chunk: Buffer | Uint8Array) => {
       stderr = appendTail(stderr, Buffer.from(chunk));
@@ -507,15 +505,15 @@ class NativeExecutorImpl implements NativeExecutor {
     if (!requestPipe || typeof requestPipe === "number" || !("end" in requestPipe)) {
       trigger(new NativeProtocolError("Native worker request pipe is unavailable."), true);
     } else {
-      requestPipe.end(requestFrame, (error?: Error | null) => {
-        if (error)
-          trigger(
-            new NativeProtocolError(`Failed to send native worker request: ${error.message}`, {
-              cause: error,
-            }),
-            true,
-          );
+      requestPipe.once("error", (error) => {
+        trigger(
+          new NativeProtocolError(`Failed to send native worker request: ${error.message}`, {
+            cause: error,
+          }),
+          true,
+        );
       });
+      requestPipe.end(requestFrame);
     }
 
     const timeout = setTimeout(
@@ -599,6 +597,37 @@ class NativeExecutorImpl implements NativeExecutor {
 
 export function createNativeExecutor(options: CreateNativeExecutorOptions = {}): NativeExecutor {
   return new NativeExecutorImpl(options);
+}
+
+/** Run a real PDF job through the same executable, dependency imports, and IPC as the tools. */
+export async function probeNativeWorker(): Promise<void> {
+  const executor = createNativeExecutor({ timeoutMs: 8_000 });
+  const directory = await mkdtemp(join(tmpdir(), "pi-docparser-doctor-"));
+  const outputPath = join(directory, "diagnostic.txt");
+  try {
+    const { pageCount } = await executor.execute({
+      operation: "parse",
+      inputPath: fileURLToPath(new URL("../../assets/diagnostic.pdf", import.meta.url)),
+      outputPath,
+      stagingDir: join(directory, ".job"),
+      config: {
+        outputFormat: "text",
+        ocrEnabled: false,
+        ocrEngine: "auto",
+        numWorkers: 1,
+        maxPages: 1,
+        dpi: 72,
+        preserveVerySmallText: false,
+        quiet: true,
+      },
+    });
+    if (pageCount !== 1 || (await readFile(outputPath, "utf8")).trim() !== "Hello Pi") {
+      throw new Error("The native worker produced unexpected text for the bundled diagnostic PDF.");
+    }
+  } finally {
+    await executor.dispose();
+    await rm(directory, { recursive: true, force: true });
+  }
 }
 
 export function formatNativeExecutionError(error: unknown, fallback: string): string {

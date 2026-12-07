@@ -14,6 +14,7 @@ import {
   validateWorkerRequest,
   writeSingleFrame,
 } from "./native-protocol.mjs";
+import { loadLiteParse } from "./native-runtime.mjs";
 import {
   matchPageTextItems,
   projectSearchHit,
@@ -67,6 +68,7 @@ async function parseWithConfiguredOcr(request, liteparse) {
   const stagingDir = /** @type {string} */ (request.stagingDir);
   const sourceInputPath = /** @type {string} */ (request.inputPath);
   const inputPath = await convertOfficeToPdf(sourceInputPath, stagingDir);
+  if (inputPath !== sourceInputPath) config.password = undefined;
   const engine = /** @type {"auto" | "vision" | "tesseract"} */ (wireConfig.ocrEngine ?? "auto");
 
   if (!config.ocrEnabled || config.ocrServerUrl || engine === "tesseract") {
@@ -211,12 +213,14 @@ async function runScreenshot(request, liteparse) {
   await requireAbsent(outputDir, "Screenshot output directory");
   const partialDir = join(stagingDir, "screenshots.partial");
   await mkdir(partialDir);
+  const sourceInputPath = /** @type {string} */ (request.inputPath);
+  const password = /** @type {string | undefined} */ (request.password);
+  const inputPath = await convertOfficeToPdf(sourceInputPath, stagingDir);
   const parser = new liteparse.LiteParse({
     dpi: /** @type {number} */ (request.dpi),
-    password: /** @type {string | undefined} */ (request.password),
+    password: inputPath === sourceInputPath ? password : undefined,
     quiet: true,
   });
-  const inputPath = await convertOfficeToPdf(/** @type {string} */ (request.inputPath), stagingDir);
   /** @type {Array<{pageNum: number, width: number, height: number, outputPath: string, bytes: number}>} */
   const screenshots = [];
   let totalBytes = 0;
@@ -272,7 +276,7 @@ async function runScreenshot(request, liteparse) {
 async function runOperation(request) {
   const inputStats = await stat(/** @type {string} */ (request.inputPath));
   if (!inputStats.isFile()) throw new Error("Worker input path is not a regular file.");
-  const liteparse = await import("@llamaindex/liteparse");
+  const liteparse = await loadLiteParse();
   if (request.operation === "parse") return runParse(request, liteparse);
   if (request.operation === "search") return runSearch(request, liteparse);
   return runScreenshot(request, liteparse);

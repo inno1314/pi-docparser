@@ -11,9 +11,8 @@ import {
   MAX_PAGE_SELECTION_TOKENS,
   MAX_SCREENSHOT_PAGES,
   MAX_SEARCH_PHRASE_BYTES,
-  OFFICE_EXTENSIONS,
-  SPREADSHEET_EXTENSIONS,
 } from "./constants.ts";
+import { OFFICE_EXTENSIONS, SPREADSHEET_EXTENSIONS } from "./office-conversion.mjs";
 import type { InputCategory, InputInspection, ScreenshotSelection } from "./types.ts";
 
 const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;

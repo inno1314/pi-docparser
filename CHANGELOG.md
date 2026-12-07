@@ -17,6 +17,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - restored DocParser startup in Oh My Pi and moved dependency installation progress to the status bar
 - preserved valid accented text by requiring evidence of misdecoded Cyrillic before repairing native PDF text
 - added Apple Vision OCR for mixed pages with a native text layer and raster scans or outlined text, without replacing the native text
+- used the same LibreOffice executable in Doctor and Office conversion, including installations outside `PATH`
+- made Doctor parse a bundled PDF with the native worker and report missing or unusable Node.js and LiteParse installations
 
 ### Tests
 

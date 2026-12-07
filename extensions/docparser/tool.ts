@@ -5,11 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { PREVIEW_MAX_BYTES, PREVIEW_MAX_LINES } from "./constants.ts";
-import {
-  appendDoctorHint,
-  getMissingHostDependencyMessage,
-  isDependencySetupMessage,
-} from "./deps.ts";
+import { appendDoctorHint, isDependencySetupMessage } from "./deps.ts";
 import { resolveDocumentTarget } from "./input.ts";
 import { formatNativeExecutionError, NativeExecutionError } from "./native-executor.ts";
 import {
@@ -206,12 +202,6 @@ export function registerDocumentParseTool(pi: ExtensionAPI, executor: NativeExec
         const input = await resolveDocumentTarget(params.path, ctx.cwd);
         const plan = buildDocumentParsePlan(params);
         const warnings = [...plan.warnings];
-        emit("Checking host dependencies...");
-        const missingHostDependencyMessage = await getMissingHostDependencyMessage(
-          input.inspection,
-        );
-        if (missingHostDependencyMessage) throw new Error(missingHostDependencyMessage);
-
         outputDir = await mkdtemp(join(tmpdir(), "pi-document-parse-"));
         const outputFormat = plan.parserConfig.outputFormat;
         const outputPath = join(outputDir, outputFormat === "json" ? "parsed.json" : "parsed.txt");

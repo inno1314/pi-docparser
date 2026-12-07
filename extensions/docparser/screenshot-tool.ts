@@ -15,11 +15,7 @@ import {
   MAX_SCREENSHOT_PAGES,
   MIN_DPI,
 } from "./constants.ts";
-import {
-  appendDoctorHint,
-  getMissingHostDependencyMessage,
-  isDependencySetupMessage,
-} from "./deps.ts";
+import { appendDoctorHint, isDependencySetupMessage } from "./deps.ts";
 import { resolveDocumentTarget, resolveScreenshotSelection } from "./input.ts";
 import { getProvidedRemovedV1Options, getRemovedV1OptionsMessage } from "./liteparse-config.ts";
 import { formatNativeExecutionError, NativeExecutionError } from "./native-executor.ts";
@@ -167,10 +163,6 @@ export function registerDocumentScreenshotTool(pi: ExtensionAPI, executor: Nativ
 
       try {
         const input = await resolveDocumentTarget(params.path, ctx.cwd);
-        const missingHostDependencyMessage = await getMissingHostDependencyMessage(
-          input.inspection,
-        );
-        if (missingHostDependencyMessage) throw new Error(missingHostDependencyMessage);
         const selection = resolveScreenshotSelection(params.pages);
         outputDir = await mkdtemp(join(tmpdir(), "pi-document-screenshot-"));
         const screenshotDir = join(outputDir, "screenshots");

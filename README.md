@@ -30,7 +30,7 @@ Ships a `parse-document` skill that teaches agents to:
 
 ## Requirements and compatibility
 
-- Node.js 22.19 or newer
+- Node.js 22.19 or newer. When the host runs under Bun, the worker still needs a separate Node.js executable on `PATH`. Use `PI_DOCPARSER_NODE_PATH` to supply its absolute path.
 - Pi installed and working; Pi 0.83 is the development and test baseline
 - local machine access to readable regular files you want to parse
 - LibreOffice for many Office, presentation, and spreadsheet conversion paths
@@ -294,7 +294,7 @@ Legacy CP1251 recovery requires several consistent signs of misdecoded Cyrillic 
 
 ### LibreOffice
 
-Needed for many Office document, presentation, and spreadsheet conversion paths.
+Needed for Office documents, presentations, and spreadsheets. DocParser checks `PATH` and the standard macOS and Windows installation folders. For a custom installation, set `PI_DOCPARSER_LIBREOFFICE_PATH` to the full executable path.
 
 ```bash
 # macOS
@@ -304,24 +304,20 @@ brew install --cask libreoffice
 apt-get install libreoffice
 
 # Windows
-choco install libreoffice-fresh
+winget install -e --id TheDocumentFoundation.LibreOffice
 ```
 
 ## Doctor command
 
-If parsing fails because LibreOffice is missing, the extension points users to:
+If an operation reports a worker or LibreOffice dependency failure, run:
 
 ```text
 /docparser:doctor
 ```
 
-Run it inside Pi to:
+Run it inside Pi or Oh My Pi. It parses a bundled PDF with the same Node worker and native LiteParse binding the document tools use. It also runs `--version` with the exact LibreOffice executable used for conversion. You can pass a file to see whether LibreOffice is required for its format. The command can install LibreOffice after confirmation. It does not test OCR language data or remote OCR services.
 
-- detect the current operating system
-- check whether LibreOffice is available
-- optionally focus the check on a specific file path
-- suggest install commands for the current machine
-- optionally attempt those install commands after user confirmation when safe to automate
+On Windows, if Node is missing or outdated, run `winget install -e --id OpenJS.NodeJS.LTS` and restart the host so it sees the updated `PATH`. If LiteParse's native binding cannot load, check that the plugin was installed with npm optional dependencies enabled.
 
 Examples:
 

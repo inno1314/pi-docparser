@@ -1,24 +1,48 @@
 // @ts-check
 
 import { spawn } from "node:child_process";
-import { access, mkdir, readdir, rm } from "node:fs/promises";
+import { access, mkdir, readdir, rm, stat } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
-import { basename, extname, join, relative, resolve } from "node:path";
+import { homedir } from "node:os";
+import { basename, delimiter, extname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const OFFICE_EXTENSIONS = new Set([
+export const OFFICE_EXTENSIONS = new Set([
   ".doc",
   ".docx",
+  ".dot",
+  ".dotm",
+  ".dotx",
   ".docm",
   ".odt",
+  ".ott",
   ".rtf",
   ".pages",
   ".ppt",
   ".pptx",
   ".pptm",
+  ".pot",
+  ".potm",
+  ".potx",
   ".odp",
+  ".otp",
   ".key",
 ]);
+export const SPREADSHEET_EXTENSIONS = new Set([
+  ".xls",
+  ".xlsx",
+  ".xlsm",
+  ".xlsb",
+  ".ods",
+  ".ots",
+  ".csv",
+  ".tsv",
+  ".numbers",
+]);
+
+export const LIBREOFFICE_UNAVAILABLE =
+  "LibreOffice is not installed or its executable was not found";
+const LIBREOFFICE_PATH_ENV = "PI_DOCPARSER_LIBREOFFICE_PATH";
 const CONVERSION_TIMEOUT_MS = 120_000;
 const STDERR_MAX_BYTES = 64 * 1024;
 
@@ -32,7 +56,68 @@ export class OfficeConversionError extends Error {
 
 /** @param {string} inputPath */
 export function needsOfficeConversion(inputPath) {
-  return OFFICE_EXTENSIONS.has(extname(inputPath).toLowerCase());
+  const extension = extname(inputPath).toLowerCase();
+  return OFFICE_EXTENSIONS.has(extension) || SPREADSHEET_EXTENSIONS.has(extension);
+}
+
+/** @param {string} path */
+async function isExecutable(path) {
+  try {
+    if (!(await stat(path)).isFile()) return false;
+    await access(path, process.platform === "win32" ? fsConstants.F_OK : fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Discover the exact executable used by both Doctor and the worker. */
+export async function resolveLibreOfficeCommand() {
+  const override = process.env[LIBREOFFICE_PATH_ENV]?.trim();
+  if (override) {
+    const path = resolve(override);
+    if (await isExecutable(path)) return path;
+    throw new OfficeConversionError(
+      `${LIBREOFFICE_UNAVAILABLE}: ${LIBREOFFICE_PATH_ENV} points to "${path}".`,
+    );
+  }
+
+  const windows = process.platform === "win32";
+  const names = windows ? ["soffice.com", "soffice.exe"] : ["soffice", "libreoffice"];
+  const directories = new Set(
+    (process.env.PATH ?? process.env.Path ?? "")
+      .split(delimiter)
+      .map((entry) => entry.replace(/^"(.*)"$/u, "$1"))
+      .filter(Boolean),
+  );
+  if (process.platform === "darwin") {
+    directories.add("/Applications/LibreOffice.app/Contents/MacOS");
+    directories.add(join(homedir(), "Applications/LibreOffice.app/Contents/MacOS"));
+  } else if (windows) {
+    for (const root of [
+      process.env.ProgramW6432,
+      process.env.ProgramFiles,
+      process.env["ProgramFiles(x86)"],
+    ]) {
+      if (root) directories.add(join(root, "LibreOffice", "program"));
+    }
+  }
+
+  for (const directory of directories) {
+    for (const name of names) {
+      const path = resolve(directory, name);
+      if (await isExecutable(path)) return path;
+    }
+  }
+  throw new OfficeConversionError(
+    `${LIBREOFFICE_UNAVAILABLE}. Install LibreOffice or set ${LIBREOFFICE_PATH_ENV}.`,
+  );
+}
+
+export async function probeLibreOffice() {
+  const command = await resolveLibreOfficeCommand();
+  await execute(command, ["--headless", "--version"], 8_000);
+  return command;
 }
 
 /** @param {string} filePath */
@@ -57,8 +142,8 @@ async function expectedPdf(inputPath, outputDir) {
   throw new OfficeConversionError("LibreOffice did not produce a PDF output.");
 }
 
-/** @param {string} command @param {string[]} args */
-function execute(command, args) {
+/** @param {string} command @param {string[]} args @param {number} timeoutMs */
+function execute(command, args, timeoutMs) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
     /** @type {Buffer[]} */
@@ -66,13 +151,22 @@ function execute(command, args) {
     let stderrBytes = 0;
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
-      reject(new OfficeConversionError("LibreOffice conversion timed out after 120 seconds."));
-    }, CONVERSION_TIMEOUT_MS);
+      reject(
+        new OfficeConversionError(
+          `LibreOffice timed out after ${timeoutMs / 1000} seconds: "${command}".`,
+        ),
+      );
+    }, timeoutMs);
     timer.unref();
 
     child.on("error", (error) => {
       clearTimeout(timer);
-      reject(new OfficeConversionError("Unable to start LibreOffice conversion.", error));
+      reject(
+        new OfficeConversionError(
+          `Unable to start LibreOffice at "${command}": ${error.message}`,
+          error,
+        ),
+      );
     });
     child.stderr.on("data", (chunk) => {
       if (stderrBytes >= STDERR_MAX_BYTES) return;
@@ -89,7 +183,7 @@ function execute(command, args) {
       const output = Buffer.concat(stderr).toString("utf8").trim();
       reject(
         new OfficeConversionError(
-          output || `LibreOffice exited with ${signal ? `signal ${signal}` : `code ${code}`}.`,
+          `LibreOffice at "${command}" exited with ${signal ? `signal ${signal}` : `code ${code}`}.${output ? ` ${output}` : ""}`,
         ),
       );
     });
@@ -103,6 +197,7 @@ function execute(command, args) {
  */
 export async function convertOfficeToPdf(inputPath, stagingDir) {
   if (!needsOfficeConversion(inputPath)) return inputPath;
+  const command = await resolveLibreOfficeCommand();
   const root = resolve(stagingDir, "office-conversion");
   const outputDir = join(root, "output");
   const profileDir = join(root, "profile");
@@ -110,18 +205,21 @@ export async function convertOfficeToPdf(inputPath, stagingDir) {
   await mkdir(outputDir, { recursive: false });
   await mkdir(profileDir, { recursive: false });
   const profileUrl = pathToFileURL(profileDir).href;
-  const command = process.platform === "win32" ? "soffice.exe" : "soffice";
 
   try {
-    await execute(command, [
-      "--headless",
-      `-env:UserInstallation=${profileUrl}`,
-      "--convert-to",
-      "pdf",
-      "--outdir",
-      outputDir,
-      inputPath,
-    ]);
+    await execute(
+      command,
+      [
+        "--headless",
+        `-env:UserInstallation=${profileUrl}`,
+        "--convert-to",
+        "pdf",
+        "--outdir",
+        outputDir,
+        inputPath,
+      ],
+      CONVERSION_TIMEOUT_MS,
+    );
     const pdfPath = await expectedPdf(inputPath, outputDir);
     if (relative(root, pdfPath).startsWith("..")) {
       throw new OfficeConversionError("LibreOffice returned a PDF outside the job directory.");

@@ -17,7 +17,7 @@ import {
 } from "../extensions/docparser/native-executor.ts";
 import type { LiteParseToolConfig } from "../extensions/docparser/types.ts";
 
-const fixture = resolve("tests/fixtures/minimal.pdf");
+const fixture = resolve("assets/diagnostic.pdf");
 const config: LiteParseToolConfig = {
   outputFormat: "json",
   ocrEnabled: false,

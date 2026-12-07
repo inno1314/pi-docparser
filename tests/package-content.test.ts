@@ -29,9 +29,11 @@ test("published package contains worker runtime and legal/skill assets but no te
     "LICENSE",
     "README.md",
     "THIRD_PARTY_NOTICES.md",
+    "assets/diagnostic.pdf",
     "bin/vision-ocr-darwin-universal",
     "extensions/docparser/native-protocol.mjs",
     "extensions/docparser/native-worker.mjs",
+    "extensions/docparser/native-runtime.mjs",
     "extensions/docparser/parse-output.mjs",
     "extensions/docparser/vision-ocr.mjs",
     "extensions/docparser/office-conversion.mjs",
@@ -63,6 +65,7 @@ test("the packed worker has a plain-JavaScript project import graph", async () =
 
   assert.deepEqual(relativeImports.sort(), [
     "./native-protocol.mjs",
+    "./native-runtime.mjs",
     "./office-conversion.mjs",
     "./parse-output.mjs",
     "./vision-ocr.mjs",

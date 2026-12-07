@@ -19,11 +19,7 @@ import {
   PREVIEW_MAX_BYTES,
   PREVIEW_MAX_LINES,
 } from "./constants.ts";
-import {
-  appendDoctorHint,
-  getMissingHostDependencyMessage,
-  isDependencySetupMessage,
-} from "./deps.ts";
+import { appendDoctorHint, isDependencySetupMessage } from "./deps.ts";
 import { resolveDocumentTarget, validateSearchPhrase } from "./input.ts";
 import {
   buildLiteParseConfig,
@@ -171,10 +167,6 @@ export function registerDocumentSearchTool(pi: ExtensionAPI, executor: NativeExe
           throw new Error(`maxResults must be an integer between 1 and ${MAX_RESULTS}.`);
         }
         const input = await resolveDocumentTarget(params.path, ctx.cwd);
-        const missingHostDependencyMessage = await getMissingHostDependencyMessage(
-          input.inspection,
-        );
-        if (missingHostDependencyMessage) throw new Error(missingHostDependencyMessage);
         const warnings: string[] = [];
         const parserConfig = buildLiteParseConfig(
           { ...params, format: "json", preserveSmallText: false },

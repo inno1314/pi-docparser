@@ -7,10 +7,10 @@ import {
   getInputCategoryLabel,
   getPlatformLabel,
   getPreferredStrategies,
-  getRelevantDependencyNames,
   summarizeInstallOutput,
 } from "./deps.ts";
 import { resolveDocumentTarget } from "./input.ts";
+import { probeNativeWorker } from "./native-executor.ts";
 import type {
   DependencyDiagnosis,
   InputInspection,
@@ -35,6 +35,7 @@ function formatDoctorReport(options: {
   inspection?: InputInspection;
   sourcePath?: string;
   resolvedPath?: string;
+  workerFailure?: string;
   diagnoses: DependencyDiagnosis[];
   strategies: InstallStrategy[];
   installSummary?: string[];
@@ -58,34 +59,32 @@ function formatDoctorReport(options: {
     }
   }
 
-  if (options.inspection && getRelevantDependencyNames(options.inspection).size === 0) {
-    lines.push(
-      "This input type does not require extra host conversion packages for normal parsing.",
-    );
-  } else if (relevantMissing.length > 0) {
-    lines.push("Action needed: install the missing packages listed below.");
-  } else if (missing.length > 0) {
-    lines.push(
-      "Optional host packages are missing. Install them if you plan to parse inputs that need them.",
-    );
+  if (options.workerFailure || relevantMissing.length > 0) {
+    lines.push("Action needed: one or more required checks failed.");
   } else {
-    lines.push("All relevant host dependencies are installed.");
+    lines.push("All required checks passed.");
   }
 
   lines.push("Dependency status:");
+  lines.push(
+    options.workerFailure
+      ? `- Node.js / LiteParse worker: failed\n  ${options.workerFailure}`
+      : "- Node.js / LiteParse worker: OK (parsed a bundled PDF)",
+  );
   for (const diagnosis of options.diagnoses) {
     const status = diagnosis.installed
       ? diagnosis.detectedCommand
-        ? `installed (${diagnosis.detectedCommand})`
-        : "installed"
+        ? `OK (${diagnosis.detectedCommand})`
+        : "OK"
       : diagnosis.relevant
         ? options.inspection
-          ? "missing — required for this input"
-          : "missing — relevant"
-        : "missing — optional";
+          ? "unavailable — required for this input"
+          : "unavailable — needed for Office formats"
+        : "unavailable — optional for this input";
 
     lines.push(`- ${diagnosis.label}: ${status}`);
     lines.push(`  ${diagnosis.summary}`);
+    if (diagnosis.failure) lines.push(`  ${diagnosis.failure}`);
   }
 
   if (options.installSummary?.length) {
@@ -130,17 +129,25 @@ function formatDoctorReport(options: {
 }
 
 async function collectDoctorState(inspection?: InputInspection): Promise<{
+  workerFailure?: string;
   diagnoses: DependencyDiagnosis[];
   missingDependencies: DependencyDiagnosis[];
   installCandidates: DependencyDiagnosis[];
   strategies: InstallStrategy[];
 }> {
-  const diagnoses = await diagnoseDependencies(inspection);
+  const [diagnoses, workerFailure] = await Promise.all([
+    diagnoseDependencies(inspection),
+    probeNativeWorker().then(
+      () => undefined,
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    ),
+  ]);
   const missingDependencies = diagnoses.filter((diagnosis) => !diagnosis.installed);
   const installCandidates = inspection
     ? missingDependencies.filter((diagnosis) => diagnosis.relevant)
     : missingDependencies;
   return {
+    workerFailure,
     diagnoses,
     missingDependencies,
     installCandidates,
@@ -201,7 +208,7 @@ async function runInstallCommands(
 export function registerDoctorCommand(pi: ExtensionAPI) {
   pi.registerCommand(DOCTOR_COMMAND_NAME, {
     description:
-      "Diagnose docparser host dependencies and optionally try to install missing packages",
+      "Check the Node.js / LiteParse worker and LibreOffice; optionally install LibreOffice",
     handler: async (args, ctx) => {
       if (!ctx.hasUI) {
         return;
@@ -241,6 +248,7 @@ export function registerDoctorCommand(pi: ExtensionAPI) {
           inspection: target?.inspection,
           sourcePath: target?.sourcePath,
           resolvedPath: target?.resolvedPath,
+          workerFailure: initialState.workerFailure,
           diagnoses: initialState.diagnoses,
           strategies: initialState.strategies,
         });
@@ -294,6 +302,7 @@ export function registerDoctorCommand(pi: ExtensionAPI) {
           inspection: target?.inspection,
           sourcePath: target?.sourcePath,
           resolvedPath: target?.resolvedPath,
+          workerFailure: finalState.workerFailure,
           diagnoses: finalState.diagnoses,
           strategies: finalState.strategies,
           installSummary,

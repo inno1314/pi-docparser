@@ -83,6 +83,7 @@ export interface DependencyDiagnosis {
   label: string;
   installed: boolean;
   detectedCommand?: string;
+  failure?: string;
   relevant: boolean;
   summary: string;
   missingMessage: string;

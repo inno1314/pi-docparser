@@ -36,30 +36,6 @@ export const INLINE_PNG_TOTAL_MAX_BYTES = 12 * 1024 * 1024;
 
 export const INSTALL_COMMAND_TIMEOUT_MS = 30 * 60 * 1000;
 
-export const OFFICE_EXTENSIONS = new Set([
-  ".doc",
-  ".docx",
-  ".docm",
-  ".odt",
-  ".rtf",
-  ".pages",
-  ".ppt",
-  ".pptx",
-  ".pptm",
-  ".odp",
-  ".key",
-]);
-
-export const SPREADSHEET_EXTENSIONS = new Set([
-  ".xls",
-  ".xlsx",
-  ".xlsm",
-  ".ods",
-  ".csv",
-  ".tsv",
-  ".numbers",
-]);
-
 export const IMAGE_EXTENSIONS = new Set([
   ".jpg",
   ".jpeg",

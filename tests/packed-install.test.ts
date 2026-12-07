@@ -10,7 +10,6 @@ import test from "node:test";
 const execFileAsync = promisify(execFile);
 const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
 const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
-const fixturePath = fileURLToPath(new URL("./fixtures/minimal.pdf", import.meta.url));
 const smokeHelperPath = fileURLToPath(
   new URL("./helpers/packed-worker-smoke.mjs", import.meta.url),
 );
@@ -83,10 +82,7 @@ test(
       assert.ok((await stat(installedWorker)).isFile());
       assert.doesNotMatch(await readFile(installedWorker, "utf8"), /from\s+["'][^"']+\.ts["']/);
 
-      await Promise.all([
-        copyFile(fixturePath, join(consumerDirectory, "minimal.pdf")),
-        copyFile(smokeHelperPath, join(consumerDirectory, "packed-worker-smoke.mjs")),
-      ]);
+      await copyFile(smokeHelperPath, join(consumerDirectory, "packed-worker-smoke.mjs"));
       await run(process.execPath, ["packed-worker-smoke.mjs"], consumerDirectory);
     } finally {
       await rm(temporaryRoot, { recursive: true, force: true });
