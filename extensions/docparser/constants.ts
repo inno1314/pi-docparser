@@ -15,7 +15,9 @@ export const MAX_NUM_WORKERS = 8;
 
 export const DEFAULT_MAX_RESULTS = 50;
 export const MAX_RESULTS = 200;
-export const MAX_SEARCH_PHRASE_BYTES = 4 * 1024;
+export const MAX_SEARCH_QUERIES = 20;
+export const MAX_SEARCH_QUERY_BYTES = 1024;
+export const SEARCH_OUTPUT_MAX_BYTES = 48 * 1024;
 
 export const MAX_PAGE_SELECTION_BYTES = 16 * 1024;
 export const MAX_PAGE_SELECTION_TOKENS = 1000;

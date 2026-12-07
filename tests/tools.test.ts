@@ -23,6 +23,7 @@ import type {
   NativeParseResult,
   NativeScreenshotJob,
   NativeScreenshotResult,
+  NativeSearchHit,
   NativeSearchJob,
   NativeSearchResult,
 } from "../extensions/docparser/types.ts";
@@ -72,9 +73,13 @@ class FakeExecutor implements NativeExecutor {
       return (
         this.searchResult ?? {
           pageCount: 1,
+          queries: job.queries.map(() => ({ total: 0, pages: [] })),
           hits: [],
+          pages: [],
+          emptyPages: [],
+          ocrPages: [],
           truncatedByCount: false,
-          truncatedByBytes: false,
+          cached: false,
         }
       );
     }
@@ -135,7 +140,7 @@ test("all tools use one injected executor, pass signals, and leave executionMode
   const tools = captureTools(fake);
   const signal = new AbortController().signal;
   await execute(tools.get("document_parse")!, { path: input }, signal);
-  await execute(tools.get("document_search")!, { path: input, phrase: "hello" }, signal);
+  await execute(tools.get("document_search")!, { path: input, queries: ["hello"] }, signal);
   await execute(tools.get("document_screenshot")!, { path: input }, signal);
   assert.deepEqual(
     fake.calls.map((call) => call.job.operation),
@@ -160,7 +165,7 @@ test("concurrent cross-kind tool calls share the native executor's single FIFO",
 
   const [parsed, searched, screenshots] = await Promise.all([
     execute(tools.get("document_parse")!, { path: input }),
-    execute(tools.get("document_search")!, { path: input, phrase: "hello" }),
+    execute(tools.get("document_search")!, { path: input, queries: ["hello"] }),
     execute(tools.get("document_screenshot")!, { path: input }),
   ]);
   t.after(() => rm(parsed.details.outputDir, { recursive: true, force: true }));
@@ -202,37 +207,91 @@ test("parse reads a bounded preview and isolates optional screenshot failure as 
   );
 });
 
-test("search exposes bounded projected hits and explicit worker truncation", async (t) => {
+function searchHit(index: number, context = ""): NativeSearchHit {
+  return {
+    query: 0,
+    pageNum: index < 100 ? 1 : 2,
+    text: "alpha",
+    before: `${context}before ${index} `,
+    after: ` after${context}`,
+    x: index,
+    y: 0,
+    width: 1,
+    height: 1,
+    source: index < 100 ? "text" : "ocr",
+    ...(index < 100 ? {} : { confidence: 0.5, approximate: true as const }),
+  };
+}
+
+function searchResult(hits: NativeSearchHit[]): NativeSearchResult {
+  return {
+    pageCount: 3,
+    queries: [
+      { total: 250, pages: [1, 2] },
+      { total: 0, pages: [] },
+    ],
+    hits,
+    pages: [
+      { pageNum: 1, width: 600, height: 800 },
+      { pageNum: 2, width: 600, height: 800 },
+    ],
+    emptyPages: [3],
+    ocrPages: [2],
+    truncatedByCount: true,
+    cached: true,
+  };
+}
+
+test("search shows the model per-query totals, coverage gaps, and every returned hit", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "tools-search-summary-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const input = join(directory, "input.pdf");
+  await writeFile(input, "%PDF-1.4\n");
+  const fake = new FakeExecutor();
+  fake.searchResult = searchResult(Array.from({ length: 200 }, (_, index) => searchHit(index)));
+  const result = await execute(captureTools(fake).get("document_search")!, {
+    path: input,
+    queries: ["alpha", "beta"],
+    maxResults: 200,
+  });
+  const job = fake.calls[0].job as NativeSearchJob;
+  assert.deepEqual(
+    [job.queries, job.match, job.caseSensitive, job.fuzzy],
+    [["alpha", "beta"], "glob", false, false],
+  );
+  const text: string = result.content[0].text;
+  assert.match(text, /Pages searched: 3 \(page text reused from cache\)/);
+  assert.match(text, /\[1\] "alpha": 250 matches on 2 pages: 1-2/);
+  assert.match(text, /\[2\] "beta": no matches/);
+  assert.match(text, /Hint: glob matches whole words only; add \* .*e\.g\. "beta\*"/);
+  assert.match(text, /Hint: OCR text may contain misread letters; .*fuzzy: true/);
+  assert.match(text, /Pages without extractable text: 3\. .*OCR recognized no text/);
+  assert.match(text, /Returned 200 of 250 matches/);
+  assert.match(text, /^Page 2 \(600\.0×800\.0\):$/m);
+  assert.match(text, /^ {2}\[1\] 150\.0,0\.0 1\.0×1\.0 ocr 0\.50 ~ \| before 150 ⟦alpha⟧ after$/m);
+  assert.equal(text.match(/^ {2}\[1\] \d/gm)?.length, 200);
+  assert.equal(result.details.outputTruncated, false);
+});
+
+test("search caps the hit list it shows the model and says so", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "tools-search-bounds-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const input = join(directory, "input.pdf");
   await writeFile(input, "%PDF-1.4\n");
   const fake = new FakeExecutor();
-  fake.searchResult = {
-    pageCount: 1,
-    hits: Array.from({ length: 200 }, (_, index) => ({
-      pageNum: 1,
-      text: `hit ${index} ${"x".repeat(30)}`,
-      x: index,
-      y: 0,
-      width: 1,
-      height: 1,
-    })),
-    truncatedByCount: true,
-    truncatedByBytes: true,
-  };
+  const context = "контекст ".repeat(20);
+  fake.searchResult = searchResult(
+    Array.from({ length: 200 }, (_, index) => searchHit(index, context)),
+  );
   const result = await execute(captureTools(fake).get("document_search")!, {
     path: input,
-    phrase: "hit",
+    queries: ["alpha", "beta"],
     maxResults: 200,
   });
   assert.equal(result.details.hits.length, 200);
-  assert.equal(result.details.truncatedByCount, true);
-  assert.equal(result.details.truncatedByBytes, true);
-  assert.equal(result.details.previewTruncated, true);
-  assert.match(result.content[0].text, /result limit/);
-  assert.match(result.content[0].text, /response byte limit/);
-  assert.ok(Buffer.byteLength(result.content[0].text) < 4_096);
+  assert.equal(result.details.outputTruncated, true);
+  assert.match(result.content[0].text, /Hit list truncated at 48 KiB/);
+  assert.ok(Buffer.byteLength(result.content[0].text) < 52 * 1024);
 });
 
 test("screenshots inline only small PNGs and retain paths plus warnings for omitted files", async (t) => {
@@ -305,7 +364,7 @@ test("pre-start cancellation is stable and native timeout/crash categories remai
   const timeout = new FakeExecutor();
   timeout.failure = new NativeTimeoutError(10);
   await assert.rejects(
-    execute(captureTools(timeout).get("document_search")!, { path: input, phrase: "x" }),
+    execute(captureTools(timeout).get("document_search")!, { path: input, queries: ["x"] }),
     /timed out/i,
   );
   const crash = new FakeExecutor();

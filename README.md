@@ -13,7 +13,7 @@ This package registers three tools:
 | Tool                  | Purpose                                                                                                                  |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `document_parse`      | Parse a local document to `text` or stable `json`, save the full result to a temp file, and optionally save screenshots. |
-| `document_search`     | Search a local document for a phrase and return bounded page-number and bounding-box hits.                               |
+| `document_search`     | Find keywords, globs, or regexes in a local document and return every match with page, bounding box, and context.        |
 | `document_screenshot` | Render up to four document pages as PNGs, return bounded image blocks, and save every PNG to a temp folder.              |
 
 Use `document_parse` for extraction, `document_search` for citations/source locations, and `document_screenshot` when visual layout, charts, signatures, dense tables, or page appearance matter.
@@ -94,18 +94,32 @@ document_parse({
 
 Useful when an agent needs page structure, text coordinates, or bounding boxes.
 
-### Search for a phrase and get source locations
+### Find keywords and get source locations
 
 ```text
 document_search({
-  path: "./reports/financial-report.pdf",
-  phrase: "Revenue grew",
-  targetPages: "1-10",
+  path: "./lectures/quantum-cryptography.pdf",
+  queries: ["квант*", "протокол BB84", "секретн* ключ*"],
+  targetPages: "1-50",
   maxResults: 50
 })
 ```
 
-Returns bounded hits with page numbers and bounding boxes, useful for citations and deciding which pages to screenshot.
+All queries are searched in one pass. The result lists, per query, the total match count and every page with a match, then detailed hits grouped by page: the matched text with surrounding context, a bounding box in PDF points (origin at the page's top-left corner), one box per line for matches that wrap, and whether the text came from the native text layer or OCR.
+
+Matching modes (`match`):
+
+- `glob` (default): whole words. `*` matches any letters inside a word (`квант*` finds `квантовый`, `квантовой`), `?` matches one letter, and a standalone `*` matches any one word. Punctuation between words is ignored.
+- `substring`: literal text anywhere, including inside words and symbols such as `fodhelper.exe`.
+- `regex`: a JavaScript regular expression with the `u` and `m` flags, run on the original text. `\b` is ASCII-only; use `(?<!\p{L})` for word boundaries in other scripts.
+
+`glob` and `substring` ignore case (unless `caseSensitive: true`), accents, and the difference between `ё` and `е`, while keeping `й` distinct from `и`. They also normalize ligatures, dashes, and quotes, and match across line breaks, hyphenated word breaks (`устанавлива-` / `ется`), and letter-spaced glyphs. `fuzzy: true` (glob only) also accepts small spelling differences in wildcard-free words of four or more letters, such as OCR misreadings; numbers are never matched fuzzily, and fuzzy hits are labeled.
+
+Native text yields exact word boxes. OCR text arrives as whole lines, so a match inside an OCR line gets an estimated box, marked `~`. Pages that have no extractable text are listed separately, because matches on them cannot be found: either OCR was off or it recognized nothing.
+
+`maxResults` caps detailed hits, shared fairly between queries so a frequent keyword cannot crowd out rare ones. Match totals and page lists always cover every match on the searched pages.
+
+Parsed page text, including OCR output, is cached so that repeated searches of an unchanged document skip parsing, Office conversion, and OCR. The cache lives in a private per-user directory (`$TMPDIR/pi-docparser-cache-<uid>`, mode `0700`; override with `PI_DOCPARSER_CACHE_DIR`). Its keys combine file identity (path, size, inode, modification and change times) with the OCR and page settings. Entries expire after seven days, the cache keeps at most 256 MiB, and the least recently used entries are evicted first. Password-protected documents are never cached. Deleting the directory is always safe.
 
 ### Render pages for visual inspection
 
@@ -205,7 +219,7 @@ Requests are rejected rather than silently clamped.
 | OCR workers (`numWorkers`)         | `min(4, max(1, availableParallelism() - 1))` | 1–8                                                               |
 | OCR/rendering DPI (`dpi`)          | 150                                          | 72–300                                                            |
 | Search hits (`maxResults`)         | 50                                           | 1–200                                                             |
-| Search phrase                      | —                                            | nonblank; 4 KiB UTF-8                                             |
+| Search queries (`queries`)         | —                                            | 1–20 per call; each nonblank, 1 KiB UTF-8                         |
 | Page-selection input               | —                                            | 16 KiB UTF-8, 1000 tokens, 1000 pages of pre-dedup expansion work |
 | Page number                        | —                                            | 1–4,294,967,295                                                   |
 | Screenshot selection               | page 1 for `document_screenshot`             | at most 4 explicit pages; no `all` or `*`                         |
@@ -279,7 +293,7 @@ LiteParse 2.10.1 handles image conversion natively, with no external image-conve
 
 OCR tries native document text first. Apple Vision also processes pages where LiteParse detects image or outlined text content alongside a native layer. On those pages, it retains the native text and adds recognized lines not already covered by native text.
 
-Legacy CP1251 recovery requires several consistent signs of misdecoded Cyrillic on a native page. Ambiguous text and OCR output are left as-is.
+Legacy CP1251 recovery starts once a native page shows several consistent signs of misdecoded Cyrillic; it then repairs every native page of that document, since the same unmapped font is reused. Short words, initials, abbreviations, and LaTeX T2A `ё` and `«»` are repaired too. Lines with accented Latin prose and OCR output are left as-is.
 
 - `ocrEngine: "auto"` prefers the bundled Apple Vision helper on macOS 14 or newer and falls back to LiteParse/Tesseract. Other systems use Tesseract.
 - `ocrEngine: "vision"` requires macOS 14 or newer and fails instead of falling back when Vision is unavailable.

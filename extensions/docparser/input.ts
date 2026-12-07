@@ -10,9 +10,11 @@ import {
   MAX_PAGE_SELECTION_EXPANSION,
   MAX_PAGE_SELECTION_TOKENS,
   MAX_SCREENSHOT_PAGES,
-  MAX_SEARCH_PHRASE_BYTES,
+  MAX_SEARCH_QUERIES,
+  MAX_SEARCH_QUERY_BYTES,
 } from "./constants.ts";
 import { OFFICE_EXTENSIONS, SPREADSHEET_EXTENSIONS } from "./office-conversion.mjs";
+import { compileSearchQuery, type SearchOptions } from "./search-match.mjs";
 import type { InputCategory, InputInspection, ScreenshotSelection } from "./types.ts";
 
 const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
@@ -277,13 +279,19 @@ export function parsePageSelection(
   return result;
 }
 
-export function validateSearchPhrase(phrase: string): void {
-  if (!phrase.trim()) {
-    throw new Error("Search phrase must not be blank.");
+/** Rejects queries the worker cannot search, before any parsing or OCR starts. */
+export function validateSearchQueries(queries: string[], options: SearchOptions): void {
+  if (queries.length < 1 || queries.length > MAX_SEARCH_QUERIES) {
+    throw new Error(`queries must contain between 1 and ${MAX_SEARCH_QUERIES} entries.`);
   }
-
-  if (Buffer.byteLength(phrase, "utf8") > MAX_SEARCH_PHRASE_BYTES) {
-    throw new Error(`Search phrase exceeds the ${MAX_SEARCH_PHRASE_BYTES}-byte UTF-8 limit.`);
+  for (const query of queries) {
+    if (!query.trim()) {
+      throw new Error("Search queries must not be blank.");
+    }
+    if (Buffer.byteLength(query, "utf8") > MAX_SEARCH_QUERY_BYTES) {
+      throw new Error(`Search query exceeds the ${MAX_SEARCH_QUERY_BYTES}-byte UTF-8 limit.`);
+    }
+    compileSearchQuery(query, options);
   }
 }
 

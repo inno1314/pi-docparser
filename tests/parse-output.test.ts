@@ -6,9 +6,6 @@ import { Writable } from "node:stream";
 import test from "node:test";
 
 import {
-  boundedLevenshtein,
-  matchPageTextItems,
-  normalizeSearchString,
   projectPage,
   recoverParseText,
   streamParseOutput,
@@ -90,39 +87,68 @@ test("stable JSON projection has fixed order and exact JSON.stringify escaping",
   assert.equal(buffer.toString("utf8").includes("😀"), true);
 });
 
-test("repairs confirmed legacy pages without rewriting accents, symbols, or OCR text", () => {
-  const legacy = "Ïîñîáèå ïî êðèïòîãðàôèè M× créé";
-  const preserved = "créé à Å × résumé";
-  const expected = "Пособие по криптографии M× créé";
-  const page = (pageNum: number, lines: string[], confidence?: number) => ({
+function legacyPage(pageNum: number, lines: string[], confidence?: number) {
+  return {
     pageNum,
     width: 10,
     height: 10,
     markdown: "",
     text: lines.join("\n"),
     textItems: lines.map((text) => ({ text, x: 0, y: 0, width: 1, height: 1, confidence })),
-  });
-  const ambiguous = page(1, ["Çàäà÷è", preserved]);
-  const damaged = page(2, [legacy, preserved]);
-  const recognized = page(3, [legacy], 0.95);
-  const pages = [ambiguous, damaged, recognized];
-  const source = {
+  };
+}
+
+function legacyResult<Page extends { text: string }>(pages: Page[]) {
+  return {
     text: pages.map((page) => page.text).join("\n\n"),
     pages,
     images: [],
     imageErrorCount: 0,
   };
+}
 
-  const recovered = recoverParseText(source);
-  assert.equal(
-    recovered.text,
-    [ambiguous.text, `${expected}\n${preserved}`, recognized.text].join("\n\n"),
-  );
-  assert.equal(recovered.pages[0].textItems[0].text, "Çàäà÷è");
+test("repairs confirmed legacy documents without rewriting accents, symbols, or OCR text", () => {
+  const legacy = "Ïîñîáèå ïî êðèïòîãðàôèè M× créé";
+  const preserved = "créé à Å × résumé";
+  const expected = "Пособие по криптографии M× créé";
+
+  // One word alone does not prove the encoding.
+  const alone = legacyResult([legacyPage(1, ["Çàäà÷è", preserved])]);
+  assert.equal(recoverParseText(alone), alone);
+
+  const brief = legacyPage(1, ["Çàäà÷è"]);
+  const damaged = legacyPage(2, [legacy, preserved]);
+  const recognized = legacyPage(3, [legacy], 0.95);
+  const recovered = recoverParseText(legacyResult([brief, damaged, recognized]));
+  // A confirmed page vouches for the font on pages too brief to confirm it.
+  assert.equal(recovered.pages[0].textItems[0].text, "Задачи");
   assert.equal(recovered.pages[1].textItems[0].text, expected);
   assert.equal(recovered.pages[1].textItems[1].text, preserved);
   assert.equal(recovered.pages[2].textItems[0].text, legacy);
   assert.equal(damaged.textItems[0].text, legacy);
+  assert.equal(recovered.text, ["Задачи", `${expected}\n${preserved}`, legacy].join("\n\n"));
+});
+
+test("repairs short legacy words, T2A ё and quotes, initials, and abbreviations", () => {
+  const confirming = "Ïîñîáèå ïîñâÿùåíî êâàíòîâîé êðèïòîãðàôèè";
+  const lines = [
+    confirming,
+    "Ä.À.Êðîíáåðã, ÌÃÓ, ôàêóëüòåò ÂÌÊ",
+    "è âñ¼ ðàâíî ïðè¼ìíîé",
+    "÷òî",
+    "â 60-å ãã. â áàçèñå ¾×¿ è i-é á) a × b",
+  ];
+  const recovered = recoverParseText(legacyResult([legacyPage(1, lines)]));
+  assert.deepEqual(
+    recovered.pages[0].textItems.map((item) => item.text),
+    [
+      "Пособие посвящено квантовой криптографии",
+      "Д.А.Кронберг, МГУ, факультет ВМК",
+      "и всё равно приёмной",
+      "что",
+      "в 60-е гг. в базисе «×» и i-й б) a × b",
+    ],
+  );
 });
 
 test("required non-finite values reject while invalid optional values are omitted", async () => {
@@ -187,59 +213,4 @@ test("partial parse files publish atomically and clean only their own partial on
   await assert.rejects(readFile(failedPartial), /ENOENT/);
   await assert.rejects(readFile(failedOutput), /ENOENT/);
   assert.equal((await readFile(output)).byteLength, metadata.bytes);
-});
-
-test("normalizeSearchString removes diacritics and collapses punctuation/whitespace", () => {
-  assert.equal(normalizeSearchString("Café  au\tlait!"), "cafe au lait");
-  assert.equal(normalizeSearchString("fodhelper.exe,269"), "fodhelper exe 269");
-  assert.equal(normalizeSearchString("SyncBreeze—Server"), "syncbreeze server");
-});
-
-test("boundedLevenshtein respects maxCost and computes distance", () => {
-  assert.equal(boundedLevenshtein("fodhelper", "fodhelper", 2), 0);
-  assert.equal(boundedLevenshtein("fodhelper", "fodhelpr", 2), 1);
-  assert.equal(boundedLevenshtein("fodhelper", "fodhxxypr", 2), 3);
-});
-
-test("matchPageTextItems handles exact, normalized, multi-line, and fuzzy hits", () => {
-  const items = [
-    { text: "7.1.3 Bypassing UAC", x: 10, y: 20, width: 100, height: 15 },
-    {
-      text: "Our UAC bypass is chiefly based on fodhelper.exe,269 a Microsoft support",
-      x: 10,
-      y: 40,
-      width: 200,
-      height: 15,
-    },
-    {
-      text: "application responsible for managing language changes.",
-      x: 10,
-      y: 60,
-      width: 200,
-      height: 15,
-    },
-  ];
-
-  // Exact substring
-  const exact = matchPageTextItems(items, { phrase: "fodhelper.exe" });
-  assert.equal(exact.length, 1);
-  assert.equal(exact[0].text, items[1].text);
-
-  // Case-insensitive & normalized whitespace/punctuation
-  const norm = matchPageTextItems(items, { phrase: "fodhelper exe 269" });
-  assert.equal(norm.length, 1);
-
-  // Multi-line span
-  const multi = matchPageTextItems(items, { phrase: "Microsoft support application responsible" });
-  assert.equal(multi.length, 1);
-  assert.equal(multi[0].y, 40);
-  assert.equal(multi[0].height, 35); // 60 + 15 - 40 = 35
-
-  // Minor typo / fuzzy match
-  const fuzzy = matchPageTextItems(items, { phrase: "fodhelpr" });
-  assert.equal(fuzzy.length, 1);
-
-  // Unrelated query returns 0 hits
-  const unrelated = matchPageTextItems(items, { phrase: "nonexistent query xyz" });
-  assert.equal(unrelated.length, 0);
 });

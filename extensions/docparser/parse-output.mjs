@@ -9,18 +9,49 @@ const CHUNK_CODE_UNITS = 16 * 1024;
 
 const CP1251_DECODER = new TextDecoder("windows-1251", { fatal: true });
 // Do not match accented fragments inside a valid word, or symbols such as M×.
-const LEGACY_WORD = /(?<![\p{L}\p{M}×÷¨¸])[\u00c0-\u00ff¨¸]+(?![\p{L}\p{M}×÷¨¸])/gu;
+// ¼ is ё in LaTeX T2A fonts, whose other Cyrillic letters share CP1251 codes.
+const LEGACY_WORD = /(?<![\p{L}\p{M}×÷¨¸¼])[\u00c0-\u00ff¨¸¼]+(?![\p{L}\p{M}×÷¨¸¼])/gu;
 const ENCODING_SIGNATURE = /[ÐÞðþÿ]|.[×÷]./u;
 const CYRILLIC_VOWEL = /[аеёиоуыэюя]/iu;
+const CYRILLIC_WORD = /^(?:[А-ЯЁ]?[а-яё]+|[А-ЯЁ]+)$/u;
+const ABBREVIATION = /^[А-ЯЁ]{2,5}$/u;
 const SINGLE_LETTER_WORD = /^[авикосуя]$/iu;
+// Accented letters joined to ASCII letters mark intact Western European text.
+const LATIN_PROSE = /[A-Za-z][\u00c0-\u00ff]|[\u00c0-\u00ff][A-Za-z]/u;
+// T2A puts « and » at the codes Latin-1 reads as ¾ and ¿.
+const T2A_QUOTES = /¾([^¾¿\r\n]{1,80})¿/gu;
 
 /** @param {string} word */
+function decodeCp1251(word) {
+  return CP1251_DECODER.decode(Buffer.from(word.replaceAll("¼", "¸"), "latin1"));
+}
+
+/** Decodes a word only when the result alone looks like a Russian word. @param {string} word */
 function decodeLegacyWord(word) {
-  const decoded = CP1251_DECODER.decode(Buffer.from(word, "latin1"));
+  const decoded = decodeCp1251(word);
   if (word.length === 1) return SINGLE_LETTER_WORD.test(decoded) ? decoded : word;
-  return CYRILLIC_VOWEL.test(decoded) && /^(?:[А-ЯЁ]?[а-яё]+|[А-ЯЁ]+)$/u.test(decoded)
-    ? decoded
-    : word;
+  return CYRILLIC_VOWEL.test(decoded) && CYRILLIC_WORD.test(decoded) ? decoded : word;
+}
+
+/**
+ * Decodes a word in a confirmed document, which also admits vowelless
+ * abbreviations (ВМК, гг.), initials (Д.), list markers (б)), and ordinal
+ * suffixes (i-й).
+ * @param {string} word
+ * @param {string} line
+ * @param {number} offset
+ */
+function decodeLegacyWordInLine(word, line, offset) {
+  const decoded = decodeCp1251(word);
+  if (!CYRILLIC_WORD.test(decoded)) return word;
+  const next = line[offset + word.length];
+  if (next === ".") return decoded;
+  if (word.length === 1) {
+    return SINGLE_LETTER_WORD.test(decoded) || next === ")" || line[offset - 1] === "-"
+      ? decoded
+      : word;
+  }
+  return CYRILLIC_VOWEL.test(decoded) || ABBREVIATION.test(decoded) ? decoded : word;
 }
 
 /**
@@ -43,48 +74,84 @@ function confirmsCp1251(text) {
   return false;
 }
 
-/** @param {string} text */
-function repairConfirmedText(text) {
-  return text.replace(/[^\r\n]+/gu, (line) => {
-    // A standalone accent or mathematical symbol is ambiguous even on a
-    // confirmed page. Only decode short words alongside a longer legacy word.
-    let hasLegacyWord = false;
-    for (const [word] of line.matchAll(LEGACY_WORD)) {
-      if (word.length >= 4 && decodeLegacyWord(word) !== word) {
-        hasLegacyWord = true;
-        break;
-      }
-    }
-    if (!hasLegacyWord) return line;
-    return line.replace(LEGACY_WORD, decodeLegacyWord);
-  });
+/**
+ * Decodes the legacy words of one line of a confirmed document. Accented
+ * Latin prose on the line (créé à Å) is kept unless the line also holds a long
+ * legacy word. `decisions` records, per legacy word, its decoding or `false`
+ * once any occurrence was kept.
+ * @param {string} line
+ * @param {Map<string, string | false>} decisions
+ */
+function repairLine(line, decisions) {
+  if (
+    LATIN_PROSE.test(line) &&
+    !line.match(LEGACY_WORD)?.some((word) => word.length >= 4 && decodeLegacyWord(word) !== word)
+  ) {
+    for (const word of line.match(LEGACY_WORD) ?? []) decisions.set(word, false);
+    return line;
+  }
+  return line
+    .replace(LEGACY_WORD, (word, /** @type {number} */ offset) => {
+      const decoded = decodeLegacyWordInLine(word, line, offset);
+      const previous = decisions.get(word);
+      decisions.set(word, decoded !== word && previous !== false ? decoded : false);
+      return decoded;
+    })
+    .replace(T2A_QUOTES, "«$1»");
 }
 
-/** @param {import("@llamaindex/liteparse").TextItem} item */
-function repairNativeItem(item) {
-  const text = repairConfirmedText(item.text);
+/** @param {string} text @param {Map<string, string | false>} decisions */
+function repairConfirmedText(text, decisions) {
+  return text.replace(/[^\r\n]+/gu, (line) => repairLine(line, decisions));
+}
+
+/**
+ * Items are repaired with their own line context first. Words still undecoded,
+ * such as a short word set in its own text item, follow the page's decision
+ * for the same word unless the item itself is accented Latin prose.
+ * @param {import("@llamaindex/liteparse").TextItem} item
+ * @param {Map<string, string | false>} pageDecisions
+ */
+function repairNativeItem(item, pageDecisions) {
+  /** @type {Map<string, string | false>} */
+  const decisions = new Map();
+  const repaired = repairConfirmedText(item.text, decisions);
+  const usePage = !LATIN_PROSE.test(item.text);
+  /** @param {string} word */
+  const decode = (word) => decisions.get(word) || (usePage && pageDecisions.get(word)) || word;
+  const text = usePage ? repaired.replace(LEGACY_WORD, decode) : repaired;
   if (text === item.text) return item;
   const words = item.words?.map((word) => {
-    const text = word.text.replace(LEGACY_WORD, decodeLegacyWord);
+    const text = word.text.replace(LEGACY_WORD, decode).replace(T2A_QUOTES, "«$1»");
     return text === word.text ? word : { ...word, text };
   });
   return { ...item, text, words };
 }
 
 /**
- * Only repair confirmed native text. A page already merged with OCR no longer
- * has separable native/OCR text in its flat projection.
+ * Only repair native text, once some page confirms the legacy encoding: a
+ * font without a Unicode map affects every page it is used on, including
+ * pages with too little text to confirm it alone. A page already merged with
+ * OCR no longer has separable native/OCR text in its flat projection.
  * @param {import("@llamaindex/liteparse").ParseResult} result
  */
 export function recoverParseText(result) {
+  const native = (/** @type {import("@llamaindex/liteparse").ParsedPage} */ page) =>
+    page.textItems.every((item) => item.confidence === undefined);
+  if (!result.pages.some((page) => native(page) && confirmsCp1251(page.text))) return result;
   let pages = result.pages;
   for (const [index, page] of result.pages.entries()) {
-    if (!confirmsCp1251(page.text) || page.textItems.some((item) => item.confidence !== undefined))
-      continue;
-    const text = repairConfirmedText(page.text);
+    if (!native(page)) continue;
+    /** @type {Map<string, string | false>} */
+    const decisions = new Map();
+    const text = repairConfirmedText(page.text, decisions);
     if (text === page.text) continue;
     if (pages === result.pages) pages = result.pages.slice();
-    pages[index] = { ...page, text, textItems: page.textItems.map(repairNativeItem) };
+    pages[index] = {
+      ...page,
+      text,
+      textItems: page.textItems.map((item) => repairNativeItem(item, decisions)),
+    };
   }
   return pages === result.pages
     ? result
@@ -153,219 +220,6 @@ export function projectPage(value, index = 0) {
   };
 }
 
-/** Project a search hit with page number and the stable item fields. @param {unknown} value @param {number} pageNum @param {string} label */
-export function projectSearchHit(value, pageNum, label = "search hit") {
-  const item = projectTextItem(value, label);
-  return { pageNum: requiredFinite(pageNum, `${label}.pageNum`), ...item };
-}
-/**
- * Normalizes text for matching: NFKD diacritic removal, NFKC, lowercase, collapse non-alphanumerics to space.
- * @param {string} str
- * @returns {string}
- */
-export function normalizeSearchString(str) {
-  return str
-    .normalize("NFKD")
-    .replace(/\p{M}/gu, "")
-    .normalize("NFKC")
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .trim()
-    .toLowerCase();
-}
-
-/**
- * Calculates Levenshtein distance with an early cutoff threshold.
- * @param {string} a
- * @param {string} b
- * @param {number} maxCost
- * @returns {number}
- */
-export function boundedLevenshtein(a, b, maxCost) {
-  const aLen = a.length;
-  const bLen = b.length;
-  if (Math.abs(aLen - bLen) > maxCost) return maxCost + 1;
-  if (a === b) return 0;
-  if (aLen === 0) return bLen;
-  if (bLen === 0) return aLen;
-
-  /** @type {number[]} */
-  let previousRow = [];
-  for (let i = 0; i <= bLen; i += 1) previousRow[i] = i;
-
-  for (let i = 1; i <= aLen; i += 1) {
-    /** @type {number[]} */
-    const currentRow = [i];
-    let minRowCost = i;
-    const aChar = a[i - 1];
-
-    for (let j = 1; j <= bLen; j += 1) {
-      const bChar = b[j - 1];
-      const cost = aChar === bChar ? 0 : 1;
-      const insertCost = currentRow[j - 1] + 1;
-      const deleteCost = previousRow[j] + 1;
-      const replaceCost = previousRow[j - 1] + cost;
-
-      const currentCost = Math.min(insertCost, deleteCost, replaceCost);
-      currentRow[j] = currentCost;
-      if (currentCost < minRowCost) minRowCost = currentCost;
-    }
-
-    if (minRowCost > maxCost) return maxCost + 1;
-    previousRow = currentRow;
-  }
-
-  return previousRow[bLen];
-}
-
-/**
- * Returns true if candidate roughly matches query within allowed edit distance / prefix rules.
- * @param {string} candidate
- * @param {string} query
- * @returns {boolean}
- */
-export function isFuzzyTokenMatch(candidate, query) {
-  if (candidate === query) return true;
-  if (candidate.startsWith(query) || query.startsWith(candidate)) {
-    if (Math.min(candidate.length, query.length) >= 4) return true;
-  }
-  const len = Math.max(candidate.length, query.length);
-  if (len <= 3) return candidate === query;
-  const maxCost = len <= 6 ? 1 : len <= 12 ? 2 : 3;
-  return boundedLevenshtein(candidate, query, maxCost) <= maxCost;
-}
-
-/**
- * Computes union bounding box and combined text of a slice of text items.
- * @param {Array<Record<string, unknown>>} items
- * @param {number} startIdx
- * @param {number} endIdx
- * @returns {Record<string, unknown>}
- */
-function mergeItemSpan(items, startIdx, endIdx) {
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  const texts = [];
-
-  for (let i = startIdx; i <= endIdx; i += 1) {
-    const item = items[i];
-    texts.push(typeof item.text === "string" ? item.text : "");
-    const x = typeof item.x === "number" ? item.x : 0;
-    const y = typeof item.y === "number" ? item.y : 0;
-    const width = typeof item.width === "number" ? item.width : 0;
-    const height = typeof item.height === "number" ? item.height : 0;
-    minX = Math.min(minX, x);
-    minY = Math.min(minY, y);
-    maxX = Math.max(maxX, x + width);
-    maxY = Math.max(maxY, y + height);
-  }
-  const firstItem = items[startIdx];
-  return {
-    text: texts.join(" "),
-    x: minX,
-    y: minY,
-    width: maxX - minX,
-    height: maxY - minY,
-    fontName: firstItem.fontName,
-    fontSize: firstItem.fontSize,
-    confidence: firstItem.confidence,
-  };
-}
-
-/**
- * Searches text items on a single page with exact substring, normalized tokens, multi-line spans, and fuzzy matching.
- * @param {any[]} textItems
- * @param {{ phrase: string, caseSensitive?: boolean }} options
- * @returns {Array<Record<string, unknown>>}
- */
-export function matchPageTextItems(textItems, options) {
-  const query = options.phrase;
-  if (!query || typeof query !== "string" || !Array.isArray(textItems) || textItems.length === 0) {
-    return [];
-  }
-  const caseSensitive = options.caseSensitive ?? false;
-
-  /** @type {Array<Record<string, unknown>>} */
-  const results = [];
-  /** @type {Set<string>} */
-  const seenHits = new Set();
-
-  /** @param {Record<string, unknown>} hit */
-  function addHit(hit) {
-    const text = typeof hit.text === "string" ? hit.text : "";
-    const x = typeof hit.x === "number" ? Math.round(hit.x * 10) : 0;
-    const y = typeof hit.y === "number" ? Math.round(hit.y * 10) : 0;
-    const width = typeof hit.width === "number" ? Math.round(hit.width * 10) : 0;
-    const height = typeof hit.height === "number" ? Math.round(hit.height * 10) : 0;
-    const key = `${x}:${y}:${width}:${height}:${text}`;
-    if (!seenHits.has(key)) {
-      seenHits.add(key);
-      results.push(hit);
-    }
-  }
-
-  // Pass 1: Direct substring search on individual items
-  for (const item of textItems) {
-    if (typeof item.text !== "string") continue;
-    if (caseSensitive) {
-      if (item.text.includes(query)) addHit(item);
-    } else {
-      if (item.text.toLowerCase().includes(query.toLowerCase())) addHit(item);
-    }
-  }
-
-  // Pass 2: Normalized tokens and multi-line sequences
-  const normQuery = normalizeSearchString(query);
-  if (!normQuery) return results;
-  const queryTokens = normQuery.split(" ").filter(Boolean);
-  if (queryTokens.length === 0) return results;
-
-  // If single token matched via exact/substring in Pass 1, avoid overriding it
-  if (results.length > 0 && queryTokens.length === 1) {
-    return results;
-  }
-
-  /** @type {Array<{ token: string, itemIdx: number }>} */
-  const docTokens = [];
-  for (let i = 0; i < textItems.length; i += 1) {
-    const item = textItems[i];
-    if (typeof item.text !== "string") continue;
-    const itemNorm = normalizeSearchString(item.text);
-    if (!itemNorm) continue;
-    const tokens = itemNorm.split(" ").filter(Boolean);
-    for (const token of tokens) {
-      docTokens.push({ token, itemIdx: i });
-    }
-  }
-
-  const qLen = queryTokens.length;
-  for (let i = 0; i <= docTokens.length - qLen; i += 1) {
-    let exactTokenMatch = true;
-    let fuzzyTokenMatch = true;
-
-    for (let k = 0; k < qLen; k += 1) {
-      const dToken = docTokens[i + k].token;
-      const qToken = queryTokens[k];
-      if (dToken !== qToken) {
-        exactTokenMatch = false;
-        if (!isFuzzyTokenMatch(dToken, qToken)) {
-          fuzzyTokenMatch = false;
-          break;
-        }
-      }
-    }
-
-    if (exactTokenMatch || fuzzyTokenMatch) {
-      const startItemIdx = docTokens[i].itemIdx;
-      const endItemIdx = docTokens[i + qLen - 1].itemIdx;
-      const merged = mergeItemSpan(textItems, startItemIdx, endItemIdx);
-      addHit(merged);
-    }
-  }
-
-  return results;
-}
 /** @param {string} text */
 function* plainChunks(text) {
   for (let offset = 0; offset < text.length; ) {

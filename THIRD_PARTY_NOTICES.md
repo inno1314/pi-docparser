@@ -18,7 +18,7 @@ This package depends on the following third-party library at runtime:
 - local document parsing
 - OCR support via LiteParse/Tesseract or optional HTTP OCR servers
 - page screenshot generation
-- phrase search with bounding boxes
+- text items and word bounding boxes used by keyword search
 - conversion support for Office and image inputs
 
 LiteParse v2 is implemented primarily in Rust and uses platform-specific native npm packages. This package does **not** vendor LiteParse source code or native binaries directly; it relies on the installed npm dependency at runtime.

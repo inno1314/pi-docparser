@@ -9,18 +9,14 @@ import {
   PROTOCOL_VERSION,
   REQUEST_MAX_BYTES,
   RESPONSE_MAX_BYTES,
-  encodeFrame,
   readSingleFrame,
   validateWorkerRequest,
   writeSingleFrame,
 } from "./native-protocol.mjs";
 import { loadLiteParse } from "./native-runtime.mjs";
-import {
-  matchPageTextItems,
-  projectSearchHit,
-  recoverParseText,
-  writeParseOutputFile,
-} from "./parse-output.mjs";
+import { recoverParseText, writeParseOutputFile } from "./parse-output.mjs";
+import { readSearchCache, searchCacheKey, writeSearchCache } from "./search-cache.mjs";
+import { projectSearchPages, searchPages } from "./search-match.mjs";
 import { convertOfficeToPdf } from "./office-conversion.mjs";
 import { applyVisionOcr, VisionOcrError } from "./vision-ocr.mjs";
 
@@ -54,6 +50,7 @@ function liteParseConfig(request) {
     preserveVerySmallText: /** @type {boolean} */ (config.preserveVerySmallText),
     password: /** @type {string | undefined} */ (config.password),
     tessdataPath: /** @type {string | undefined} */ (config.tessdataPath),
+    emitWordBoxes: request.operation === "search",
     quiet: true,
   };
 }
@@ -140,67 +137,48 @@ async function runParse(request, liteparse) {
   return { pageCount: metadata.pageCount, outputBytes: metadata.bytes, outputPath };
 }
 
+/**
+ * Loads search pages from the private cache, or parses (with OCR) and caches them.
+ * Password-protected documents are never cached.
+ * @param {Record<string, unknown>} request
+ * @param {typeof import("@llamaindex/liteparse")} liteparse
+ */
+async function loadSearchPages(request, liteparse) {
+  const inputPath = /** @type {string} */ (request.inputPath);
+  const config = /** @type {Record<string, unknown>} */ (request.config);
+  const cacheKey = () =>
+    config.password ? undefined : searchCacheKey(inputPath, config).catch(() => undefined);
+  const key = await cacheKey();
+  if (key) {
+    const cached = await readSearchCache(key);
+    if (cached !== undefined) {
+      try {
+        return { pages: projectSearchPages(cached), cached: true };
+      } catch {
+        // A malformed entry is replaced below.
+      }
+    }
+  }
+  const parseResult = await parseWithConfiguredOcr(request, liteparse);
+  const pages = projectSearchPages(parseResult.pages);
+  // Skip caching when the file changed while it was being parsed.
+  if (key && key === (await cacheKey())) await writeSearchCache(key, pages);
+  return { pages, cached: false };
+}
+
 /** @param {Record<string, unknown>} request @param {typeof import("@llamaindex/liteparse")} liteparse */
 async function runSearch(request, liteparse) {
   const stagingDir = /** @type {string} */ (request.stagingDir);
   try {
-    const parseResult = await parseWithConfiguredOcr(request, liteparse);
-
-    /** @type {Array<Record<string, string | number>>} */
-    const hits = [];
-    let truncatedByCount = false;
-    let truncatedByBytes = false;
-    const maxResults = /** @type {number} */ (request.maxResults);
-
-    outer: for (const page of parseResult.pages) {
-      /** @type {any[]} */
-      let pageHits = [];
-      if (Array.isArray(page.textItems)) {
-        try {
-          pageHits = liteparse.searchItems(page.textItems, {
-            phrase: /** @type {string} */ (request.phrase),
-            caseSensitive: /** @type {boolean} */ (request.caseSensitive),
-          });
-        } catch {
-          pageHits = [];
-        }
-      }
-      if (pageHits.length === 0) {
-        pageHits = matchPageTextItems(page.textItems, {
-          phrase: /** @type {string} */ (request.phrase),
-          caseSensitive: /** @type {boolean} */ (request.caseSensitive),
-        });
-      }
-      for (let index = 0; index < pageHits.length; index += 1) {
-        if (hits.length >= maxResults) {
-          truncatedByCount = true;
-          break outer;
-        }
-        const hit = projectSearchHit(pageHits[index], page.pageNum, `search hit ${hits.length}`);
-        const candidate = [...hits, hit];
-        const envelope = {
-          version: PROTOCOL_VERSION,
-          operation: "search",
-          jobId: request.jobId,
-          ok: true,
-          result: {
-            pageCount: parseResult.pages.length,
-            hits: candidate,
-            truncatedByCount: false,
-            truncatedByBytes: false,
-          },
-        };
-        try {
-          encodeFrame(envelope, RESPONSE_MAX_BYTES, "Search response");
-        } catch {
-          truncatedByBytes = true;
-          break outer;
-        }
-        hits.push(hit);
-      }
-    }
-
-    return { pageCount: parseResult.pages.length, hits, truncatedByCount, truncatedByBytes };
+    const queries = /** @type {string[]} */ (request.queries);
+    const options = {
+      match: /** @type {import("./search-match.mjs").SearchMatchMode} */ (request.match),
+      caseSensitive: /** @type {boolean} */ (request.caseSensitive),
+      fuzzy: /** @type {boolean} */ (request.fuzzy),
+      maxResults: /** @type {number} */ (request.maxResults),
+    };
+    const { pages, cached } = await loadSearchPages(request, liteparse);
+    return { pageCount: pages.length, ...searchPages(pages, queries, options), cached };
   } finally {
     await rm(stagingDir, { recursive: true, force: true });
   }

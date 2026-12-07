@@ -80,7 +80,16 @@ if (request.operation === "parse") {
     outputPath: request.outputPath,
   };
 } else if (request.operation === "search") {
-  result = { pageCount: 1, hits: [], truncatedByCount: false, truncatedByBytes: false };
+  result = {
+    pageCount: 1,
+    queries: request.queries.map(() => ({ total: 0, pages: [] })),
+    hits: [],
+    pages: [],
+    emptyPages: [],
+    ocrPages: [],
+    truncatedByCount: false,
+    cached: false,
+  };
 } else {
   await mkdir(request.outputDir);
   const image = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);

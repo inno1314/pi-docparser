@@ -6,16 +6,45 @@ export type DocumentParseParams = Static<typeof DocumentParseSchema>;
 export type DocumentOutputFormat = "text" | "json";
 export type OcrEngine = "auto" | "vision" | "tesseract";
 
-export interface NativeSearchHit {
-  pageNum: number;
-  text: string;
+export type SearchMatchMode = "glob" | "substring" | "regex";
+
+/** PDF points (1/72 in), origin at the top-left corner of the page. */
+export interface SearchRect {
   x: number;
   y: number;
   width: number;
   height: number;
-  fontName?: string;
-  fontSize?: number;
+}
+
+export interface NativeSearchHit extends SearchRect {
+  /** Index into the request's queries. */
+  query: number;
+  pageNum: number;
+  /** Matched text, capped at 200 characters. */
+  text: string;
+  before: string;
+  after: string;
+  /** One box per line when the match spans several lines. */
+  rects?: SearchRect[];
+  source: "text" | "ocr";
+  /** Lowest OCR confidence of the matched items. */
   confidence?: number;
+  /** The box was interpolated from an OCR line or a partial word. */
+  approximate?: true;
+  /** Matched only by fuzzy word comparison. */
+  fuzzy?: true;
+}
+
+export interface SearchQuerySummary {
+  /** Every match in the searched pages, including ones not returned as hits. */
+  total: number;
+  pages: number[];
+}
+
+export interface SearchPageSize {
+  pageNum: number;
+  width: number;
+  height: number;
 }
 
 export interface NativeScreenshotMetadata {
@@ -39,15 +68,15 @@ export interface DocumentParseDetails {
   warnings?: string[];
 }
 
-export interface DocumentSearchDetails {
+export interface DocumentSearchDetails extends Omit<NativeSearchResult, "queries"> {
   sourcePath: string;
   resolvedPath: string;
-  phrase: string;
+  queries: string[];
+  querySummaries: SearchQuerySummary[];
+  match: SearchMatchMode;
   caseSensitive: boolean;
-  hits: NativeSearchHit[];
-  truncatedByCount: boolean;
-  truncatedByBytes: boolean;
-  previewTruncated: boolean;
+  fuzzy: boolean;
+  outputTruncated: boolean;
   warnings?: string[];
 }
 
@@ -152,8 +181,10 @@ export interface NativeSearchJob {
   operation: "search";
   inputPath: string;
   stagingDir: string;
-  phrase: string;
+  queries: string[];
+  match: SearchMatchMode;
   caseSensitive: boolean;
+  fuzzy: boolean;
   maxResults: number;
   config: LiteParseToolConfig;
 }
@@ -178,9 +209,16 @@ export interface NativeParseResult {
 
 export interface NativeSearchResult {
   pageCount: number;
+  queries: SearchQuerySummary[];
   hits: NativeSearchHit[];
+  /** Sizes of the pages that have returned hits. */
+  pages: SearchPageSize[];
+  /** Pages with no extractable text: matches there cannot be found. */
+  emptyPages: number[];
+  ocrPages: number[];
   truncatedByCount: boolean;
-  truncatedByBytes: boolean;
+  /** Page text came from the search cache. */
+  cached: boolean;
 }
 
 export interface NativeScreenshotResult {

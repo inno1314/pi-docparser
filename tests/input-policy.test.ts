@@ -13,14 +13,16 @@ import {
   MAX_PAGE_SELECTION_EXPANSION,
   MAX_PAGE_SELECTION_TOKENS,
   MAX_SCREENSHOT_PAGES,
-  MAX_SEARCH_PHRASE_BYTES,
+  MAX_SEARCH_QUERIES,
+  MAX_SEARCH_QUERY_BYTES,
 } from "../extensions/docparser/constants.ts";
 import {
   parsePageSelection,
   resolveDocumentTarget,
   resolveScreenshotSelection,
-  validateSearchPhrase,
+  validateSearchQueries,
 } from "../extensions/docparser/input.ts";
+import type { SearchOptions } from "../extensions/docparser/search-match.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -96,17 +98,28 @@ test("caller page-count limits apply to deduplicated sparse selections", () => {
   );
 });
 
-test("search phrases enforce nonblank and exact UTF-8 byte limits", () => {
-  assert.doesNotThrow(() => validateSearchPhrase("x".repeat(MAX_SEARCH_PHRASE_BYTES)));
-  assert.doesNotThrow(() => validateSearchPhrase("é".repeat(MAX_SEARCH_PHRASE_BYTES / 2)));
-  assert.throws(() => validateSearchPhrase(" \n\t "), /must not be blank/);
+test("search queries enforce count, nonblank, UTF-8 byte limits, and compile before parsing", () => {
+  const glob: SearchOptions = { match: "glob", caseSensitive: false, fuzzy: false };
+  assert.doesNotThrow(() => validateSearchQueries(["x".repeat(MAX_SEARCH_QUERY_BYTES)], glob));
+  assert.doesNotThrow(() => validateSearchQueries(["é".repeat(MAX_SEARCH_QUERY_BYTES / 2)], glob));
+  assert.throws(() => validateSearchQueries([], glob), /between 1 and/);
   assert.throws(
-    () => validateSearchPhrase(`${"x".repeat(MAX_SEARCH_PHRASE_BYTES)}é`),
+    () => validateSearchQueries(Array(MAX_SEARCH_QUERIES + 1).fill("x"), glob),
+    /between 1 and/,
+  );
+  assert.throws(() => validateSearchQueries(["ok", " \n\t "], glob), /must not be blank/);
+  assert.throws(
+    () => validateSearchQueries([`${"x".repeat(MAX_SEARCH_QUERY_BYTES)}é`], glob),
     /byte UTF-8 limit/,
   );
+  assert.throws(() => validateSearchQueries(["*"], glob), /letter or digit/);
   assert.throws(
-    () => validateSearchPhrase("é".repeat(MAX_SEARCH_PHRASE_BYTES / 2 + 1)),
-    /byte UTF-8 limit/,
+    () => validateSearchQueries(["[a-"], { ...glob, match: "regex" }),
+    /Invalid regular expression/,
+  );
+  assert.throws(
+    () => validateSearchQueries(["x"], { ...glob, match: "substring", fuzzy: true }),
+    /fuzzy/,
   );
 });
 

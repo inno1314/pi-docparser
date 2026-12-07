@@ -14,30 +14,59 @@ import {
   MAX_PAGES,
   MAX_PAGE_SELECTION_BYTES,
   MAX_RESULTS,
-  MAX_SEARCH_PHRASE_BYTES,
+  MAX_SEARCH_QUERIES,
+  MAX_SEARCH_QUERY_BYTES,
   MIN_DPI,
-  PREVIEW_MAX_BYTES,
-  PREVIEW_MAX_LINES,
+  SEARCH_OUTPUT_MAX_BYTES,
 } from "./constants.ts";
 import { appendDoctorHint, isDependencySetupMessage } from "./deps.ts";
-import { resolveDocumentTarget, validateSearchPhrase } from "./input.ts";
+import { resolveDocumentTarget, validateSearchQueries } from "./input.ts";
 import {
   buildLiteParseConfig,
   getProvidedRemovedV1Options,
   getRemovedV1OptionsMessage,
 } from "./liteparse-config.ts";
 import { formatNativeExecutionError, NativeExecutionError } from "./native-executor.ts";
-import type { DocumentSearchDetails, NativeExecutor, NativeSearchHit } from "./types.ts";
+import { SEARCH_MATCH_MODES } from "./search-match.mjs";
+import type {
+  DocumentSearchDetails,
+  NativeExecutor,
+  NativeSearchHit,
+  SearchPageSize,
+  SearchRect,
+} from "./types.ts";
+
+const PAGE_LIST_MAX_ENTRIES = 60;
 
 export const DocumentSearchSchema = Type.Object({
   path: Type.String({ description: "Path to the document file to search" }),
-  phrase: Type.String({
-    maxLength: MAX_SEARCH_PHRASE_BYTES,
-    description: `Phrase to search for in the parsed document (maximum ${MAX_SEARCH_PHRASE_BYTES} UTF-8 bytes)`,
-  }),
+  queries: Type.Array(
+    Type.String({
+      minLength: 1,
+      maxLength: MAX_SEARCH_QUERY_BYTES,
+      description: `One keyword, phrase, or pattern (maximum ${MAX_SEARCH_QUERY_BYTES} UTF-8 bytes)`,
+    }),
+    {
+      minItems: 1,
+      maxItems: MAX_SEARCH_QUERIES,
+      description: `Keywords to find, searched together in one pass over the document (1-${MAX_SEARCH_QUERIES}). Each hit names the query it matched.`,
+    },
+  ),
+  match: Type.Optional(
+    StringEnum(SEARCH_MATCH_MODES, {
+      description:
+        'How queries match (default: glob). glob: whole words, ignoring punctuation between words; "*" matches any letters inside a word (квант* finds квантовый, квантовой), "?" one letter, a lone "*" any one word. substring: literal text anywhere, including inside words and symbols. regex: JavaScript regular expression (u and m flags) on the original text; \\b is ASCII-only, use (?<!\\p{L}) instead. Glob and substring ignore case (unless caseSensitive), treat ё as е, ignore accents, and match across line breaks and hyphenated word breaks.',
+    }),
+  ),
   caseSensitive: Type.Optional(
     Type.Boolean({
-      description: "Whether phrase matching should be case-sensitive (default: false)",
+      description: "Whether matching should be case-sensitive (default: false)",
+    }),
+  ),
+  fuzzy: Type.Optional(
+    Type.Boolean({
+      description:
+        "glob only: also match wildcard-free words of four or more letters with a few character errors, for OCR typos (default: false). Fuzzy hits are labeled.",
     }),
   ),
   targetPages: Type.Optional(
@@ -106,15 +135,58 @@ export const DocumentSearchSchema = Type.Object({
     Type.Integer({
       minimum: 1,
       maximum: MAX_RESULTS,
-      description: `Maximum number of search hits to return (default: ${DEFAULT_MAX_RESULTS}, maximum: ${MAX_RESULTS})`,
+      description: `Maximum number of detailed hits with positions, shared fairly between queries (default: ${DEFAULT_MAX_RESULTS}, maximum: ${MAX_RESULTS}). Match totals and page lists always cover every match.`,
     }),
   ),
 });
 
 type DocumentSearchParams = Static<typeof DocumentSearchSchema>;
 
+/** Formats sorted page numbers as compact ranges, e.g. "1-3, 7". */
+export function formatPageRanges(pages: number[]): string {
+  const parts: string[] = [];
+  for (let start = 0; start < pages.length; ) {
+    let end = start;
+    while (end + 1 < pages.length && pages[end + 1] === pages[end] + 1) end += 1;
+    parts.push(start === end ? String(pages[start]) : `${pages[start]}-${pages[end]}`);
+    start = end + 1;
+  }
+  if (parts.length <= PAGE_LIST_MAX_ENTRIES) return parts.join(", ");
+  return `${parts.slice(0, PAGE_LIST_MAX_ENTRIES).join(", ")}, … (${parts.length - PAGE_LIST_MAX_ENTRIES} more ranges)`;
+}
+
+function formatRect(rect: SearchRect): string {
+  return `${rect.x.toFixed(1)},${rect.y.toFixed(1)} ${rect.width.toFixed(1)}×${rect.height.toFixed(1)}`;
+}
+
 function formatHit(hit: NativeSearchHit): string {
-  return `p${hit.pageNum} [${hit.x.toFixed(1)}, ${hit.y.toFixed(1)} ${hit.width.toFixed(1)}×${hit.height.toFixed(1)}] ${hit.text}`;
+  const flags: string[] = [];
+  if (hit.source === "ocr")
+    flags.push(hit.confidence === undefined ? "ocr" : `ocr ${hit.confidence.toFixed(2)}`);
+  if (hit.approximate) flags.push("~");
+  if (hit.fuzzy) flags.push("fuzzy");
+  const flagText = flags.length > 0 ? ` ${flags.join(" ")}` : "";
+  const lines = hit.rects ? ` lines: ${hit.rects.map(formatRect).join("; ")}` : "";
+  return `  [${hit.query + 1}] ${formatRect(hit)}${flagText}${lines} | ${hit.before}⟦${hit.text}⟧${hit.after}`;
+}
+
+function formatHits(hits: NativeSearchHit[], pages: SearchPageSize[]): string {
+  const sizes = new Map(pages.map((page) => [page.pageNum, page]));
+  const lines: string[] = [];
+  let currentPage: number | undefined;
+  for (const hit of hits) {
+    if (hit.pageNum !== currentPage) {
+      currentPage = hit.pageNum;
+      const size = sizes.get(hit.pageNum);
+      lines.push(
+        size
+          ? `Page ${hit.pageNum} (${size.width.toFixed(1)}×${size.height.toFixed(1)}):`
+          : `Page ${hit.pageNum}:`,
+      );
+    }
+    lines.push(formatHit(hit));
+  }
+  return lines.join("\n");
 }
 
 function buildFriendlyErrorMessage(error: unknown): string {
@@ -134,15 +206,16 @@ export function registerDocumentSearchTool(pi: ExtensionAPI, executor: NativeExe
     name: "document_search",
     label: "Document Search",
     description:
-      "Search a local document with LiteParse v2 and return bounded projected phrase hits with page numbers and bounding boxes.",
+      "Find where words occur in a local PDF, Word, PowerPoint, spreadsheet, or scanned document: every match with page number, position, and surrounding text. Prefer this over parsing and grepping. Pass all keywords at once in queries. glob (default) matches whole words, ignoring case and ё/е; word* matches word forms (ключ* finds ключа, ключей) and a lone * any one word. match: substring finds fragments inside words; match: regex takes patterns. Scans are OCRed automatically; fuzzy: true tolerates OCR misreadings. Searches the first 100 pages unless maxPages (up to 1000) or targetPages is set.",
     promptSnippet:
-      "Search parsed documents for a phrase and get page + bounding-box hits for visual citations.",
+      "Find keywords in documents (native text and OCR) and get page + bounding-box hits with context for citations.",
     promptGuidelines: [
-      "Use document_search when the user asks where text appears in a document or needs source/citation locations.",
+      "Use document_search when the user asks where text appears in a document or needs source/citation locations, instead of parsing the document and grepping the output.",
+      "Per-query totals and page lists cover every match; detailed hits are capped by maxResults and shared between queries. Raise maxResults or narrow targetPages when hits are truncated.",
+      "Boxes are PDF points with a top-left origin. Boxes marked ~ are estimates inside an OCR line or word.",
+      "When the result lists pages without extractable text, matches on those pages cannot be found: keep ocr on auto (do not pass ocr: off) or inspect them with document_screenshot.",
       "Pass PPTX and other supported Office documents directly. The isolated worker converts them to PDF before searching; do not ask the user or model to run LibreOffice.",
       "OCR auto mode extracts native text first, then prefers Apple Vision on macOS and falls back to Tesseract. Use ocrEngine only when the user requests a specific backend.",
-      "By default, document_search searches the first 100 pages of a document. If searching large documents (>100 pages), specify maxPages (e.g. 1000) or targetPages (e.g. '100-300').",
-      "Use targetPages when the relevant section is known; it is faster than searching the whole document.",
       "Use document_screenshot after document_search when the page area needs visual inspection.",
     ],
     parameters: DocumentSearchSchema,
@@ -161,7 +234,11 @@ export function registerDocumentSearchTool(pi: ExtensionAPI, executor: NativeExe
       const params = rawParams as DocumentSearchParams;
 
       try {
-        validateSearchPhrase(params.phrase);
+        const queries = params.queries;
+        const match = params.match ?? "glob";
+        const caseSensitive = params.caseSensitive ?? false;
+        const fuzzy = params.fuzzy ?? false;
+        validateSearchQueries(queries, { match, caseSensitive, fuzzy });
         const maxResults = params.maxResults ?? DEFAULT_MAX_RESULTS;
         if (!Number.isInteger(maxResults) || maxResults < 1 || maxResults > MAX_RESULTS) {
           throw new Error(`maxResults must be an integer between 1 and ${MAX_RESULTS}.`);
@@ -177,56 +254,111 @@ export function registerDocumentSearchTool(pi: ExtensionAPI, executor: NativeExe
             operation: "search",
             inputPath: input.resolvedPath,
             stagingDir: join(tmpdir(), `pi-document-search-${randomUUID()}`),
-            phrase: params.phrase,
-            caseSensitive: params.caseSensitive ?? false,
+            queries,
+            match,
+            caseSensitive,
+            fuzzy,
             maxResults,
             config: parserConfig,
           },
           { signal },
         );
-        const truncation = truncateHead(result.hits.map(formatHit).join("\n"), {
-          maxLines: PREVIEW_MAX_LINES,
-          maxBytes: PREVIEW_MAX_BYTES,
-        });
+
+        const totalMatches = result.queries.reduce((sum, summary) => sum + summary.total, 0);
         const lines = [
           `Searched document: ${input.sourcePath}`,
           `Resolved path: ${input.resolvedPath}`,
-          `Pages searched: ${result.pageCount}`,
-          `Phrase: ${params.phrase}`,
-          `Hits returned: ${result.hits.length}`,
+          `Pages searched: ${result.pageCount}${result.cached ? " (page text reused from cache)" : ""}`,
+          `Match: ${match}, ${caseSensitive ? "case-sensitive" : "case-insensitive"}${fuzzy ? ", fuzzy" : ""}`,
+          "Queries:",
         ];
-        const effectiveMaxPages = params.maxPages ?? DEFAULT_MAX_PAGES;
-        if (
-          !params.targetPages &&
-          result.pageCount >= effectiveMaxPages &&
-          result.hits.length === 0
-        ) {
+        result.queries.forEach((summary, index) => {
+          const label = `  [${index + 1}] ${JSON.stringify(queries[index])}`;
           lines.push(
-            `Note: Search was limited to ${result.pageCount} pages by maxPages (${effectiveMaxPages}). If the document has more pages, increase maxPages or pass targetPages.`,
+            summary.total === 0
+              ? `${label}: no matches`
+              : `${label}: ${summary.total} match${summary.total === 1 ? "" : "es"} on ${summary.pages.length} page${summary.pages.length === 1 ? "" : "s"}: ${formatPageRanges(summary.pages)}`,
+          );
+        });
+        const unmatched = queries.filter((_, index) => result.queries[index].total === 0);
+        if (match === "glob" && unmatched.length > 0) {
+          const bare = unmatched.find((query) => !/[*?]/u.test(query));
+          if (bare) {
+            const forms = bare
+              .trim()
+              .split(/\s+/u)
+              .map((word) => `${word}*`)
+              .join(" ");
+            lines.push(
+              `Hint: glob matches whole words only; add * for other word forms, e.g. ${JSON.stringify(forms)}.`,
+            );
+          }
+          if (!fuzzy && result.ocrPages.length > 0) {
+            lines.push(
+              "Hint: OCR text may contain misread letters; retry the unmatched queries with fuzzy: true.",
+            );
+          }
+        }
+        if (result.ocrPages.length > 0)
+          lines.push(`OCR text used on pages: ${formatPageRanges(result.ocrPages)}`);
+        if (result.emptyPages.length > 0) {
+          lines.push(
+            `Pages without extractable text: ${formatPageRanges(result.emptyPages)}. Matches on these pages cannot be found. ${
+              parserConfig.ocrEnabled
+                ? "OCR recognized no text there; inspect them with document_screenshot."
+                : 'Retry without ocr: "off" to OCR them.'
+            }`,
           );
         }
-        if (result.truncatedByCount)
-          lines.push(`Hit results were truncated at the ${maxResults}-result limit.`);
-        if (result.truncatedByBytes)
-          lines.push("Hit results were truncated at the native response byte limit.");
+        const effectiveMaxPages = params.maxPages ?? DEFAULT_MAX_PAGES;
+        if (!params.targetPages && result.pageCount >= effectiveMaxPages) {
+          lines.push(
+            `Note: Search stopped at the maxPages limit (${effectiveMaxPages}). If the document has more pages, increase maxPages (maximum ${MAX_PAGES}) or pass targetPages.`,
+          );
+        }
+        if (result.truncatedByCount) {
+          lines.push(
+            `Returned ${result.hits.length} of ${totalMatches} matches as detailed hits; maxResults (${maxResults}) is shared between queries. Raise maxResults or narrow targetPages for the rest.`,
+          );
+        }
         if (warnings.length > 0) {
           lines.push("Warnings:");
           for (const warning of warnings) lines.push(`- ${warning}`);
         }
-        if (truncation.content.trim()) lines.push("Hits:", truncation.content.trim());
-        if (truncation.truncated)
+
+        let outputTruncated = false;
+        if (result.hits.length > 0) {
+          const hitList = truncateHead(formatHits(result.hits, result.pages), {
+            maxLines: Number.MAX_SAFE_INTEGER,
+            maxBytes: SEARCH_OUTPUT_MAX_BYTES,
+          });
+          outputTruncated = hitList.truncated;
           lines.push(
-            "Hit preview truncated. Use structured tool details for the bounded returned hit list.",
+            "Hits ([query] x,y width×height in PDF points from the page's top-left corner; ~ marks an estimated box; ⟦…⟧ marks the match):",
+            hitList.content.trimEnd(),
           );
+          if (outputTruncated)
+            lines.push(
+              `Hit list truncated at ${SEARCH_OUTPUT_MAX_BYTES / 1024} KiB. Lower maxResults, use fewer queries, or narrow targetPages.`,
+            );
+        }
+
         const details: DocumentSearchDetails = {
           sourcePath: input.sourcePath,
           resolvedPath: input.resolvedPath,
-          phrase: params.phrase,
-          caseSensitive: params.caseSensitive ?? false,
+          queries,
+          querySummaries: result.queries,
+          match,
+          caseSensitive,
+          fuzzy,
+          pageCount: result.pageCount,
           hits: result.hits,
+          pages: result.pages,
+          emptyPages: result.emptyPages,
+          ocrPages: result.ocrPages,
           truncatedByCount: result.truncatedByCount,
-          truncatedByBytes: result.truncatedByBytes,
-          previewTruncated: truncation.truncated,
+          cached: result.cached,
+          outputTruncated,
           warnings: warnings.length > 0 ? warnings : undefined,
         };
         return { content: [{ type: "text" as const, text: lines.join("\n") }], details };

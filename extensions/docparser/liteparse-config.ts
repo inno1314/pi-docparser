@@ -20,7 +20,7 @@ export function getRemovedV1OptionsMessage(optionNames: string[]): string {
   return [
     `Unsupported LiteParse v1 option${optionNames.length === 1 ? "" : "s"}: ${options}.`,
     "This package now uses LiteParse v2, which no longer exposes those options.",
-    "Alternative routes for agents: use JSON output for text item bounding boxes, use document_search to locate phrases with bounding boxes, use document_screenshot for visual layout checks, or narrow work with targetPages.",
+    "Alternative routes for agents: use JSON output for text item bounding boxes, use document_search to locate keywords with bounding boxes, use document_screenshot for visual layout checks, or narrow work with targetPages.",
   ].join(" ");
 }
 

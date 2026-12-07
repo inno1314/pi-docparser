@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import test, { type TestContext } from "node:test";
+import test, { after, type TestContext } from "node:test";
 import { LiteParse } from "@llamaindex/liteparse";
 
 import {
@@ -29,6 +29,13 @@ const config: LiteParseToolConfig = {
   quiet: true,
 };
 
+// Keep search-cache entries out of the user's cache and make cache hits deterministic.
+const cacheDirectory = await mkdtemp(join(tmpdir(), "native-worker-search-cache-"));
+process.env.PI_DOCPARSER_CACHE_DIR = cacheDirectory;
+after(() => rm(cacheDirectory, { recursive: true, force: true }));
+
+const searchDefaults = { match: "glob", caseSensitive: false, fuzzy: false } as const;
+
 async function installFakeLiteParse(t: TestContext, directory: string): Promise<void> {
   const fakeModulePath = join(directory, "fake-liteparse.mjs");
   const loaderPath = join(directory, "loader.mjs");
@@ -40,6 +47,7 @@ export class LiteParse {
   constructor(config) { this.config = config; }
   async parse(inputPath) {
     const control = JSON.parse(await readFile(inputPath, "utf8"));
+    if (control.parseLog) await appendFile(control.parseLog, "parse\\n");
     const textItems = control.searchItems ?? [];
     const text = textItems.map((item) => item.text).join(" ");
     return {
@@ -61,7 +69,6 @@ export class LiteParse {
     }];
   }
 }
-export function searchItems(items) { return items; }
 `,
   );
   await writeFile(
@@ -89,8 +96,9 @@ register(new URL("./loader.mjs", import.meta.url), import.meta.url);
   });
 }
 
-function textItem(text: string) {
-  return { text, x: 0, y: 0, width: 1, height: 1 };
+/** `line` places each item on its own row; same-row items with touching boxes are one word. */
+function textItem(text: string, line = 0) {
+  return { text, x: 0, y: line * 2, width: 1, height: 1 };
 }
 
 test("real worker parses, searches, and screenshots a minimal PDF through bounded artifacts", async (t) => {
@@ -126,16 +134,22 @@ test("real worker parses, searches, and screenshots a minimal PDF through bounde
     operation: "search",
     inputPath: fixture,
     stagingDir: join(directory, ".search-job"),
-    phrase: "Hello",
-    caseSensitive: false,
+    queries: ["Hello"],
+    ...searchDefaults,
     maxResults: 10,
     config,
   });
   assert.equal(searched.hits.length, 1);
-  assert.equal(searched.hits[0].pageNum, 1);
-  assert.equal(searched.hits[0].text, "Hello");
+  const [hit] = searched.hits;
+  assert.deepEqual([hit.pageNum, hit.text, hit.source, hit.after], [1, "Hello", "text", " Pi"]);
+  // Word boxes narrow the hit to "Hello" inside the "Hello Pi" text item.
+  const item = output.pages[0].textItems.find((entry: { text: string }) =>
+    entry.text.includes("Hello"),
+  );
+  assert.ok(hit.width > 0 && hit.width < item.width);
+  assert.equal(hit.approximate, undefined);
+  assert.deepEqual(searched.queries, [{ total: 1, pages: [1] }]);
   assert.equal(searched.truncatedByCount, false);
-  assert.equal(searched.truncatedByBytes, false);
 
   const screenshotDir = join(directory, "screenshots");
   const screenshots = await executor.execute({
@@ -245,8 +259,8 @@ test(
       operation: "search",
       inputPath,
       stagingDir: join(directory, ".vision-search"),
-      phrase: "Hello Pi",
-      caseSensitive: false,
+      queries: ["Hello Pi"],
+      ...searchDefaults,
       maxResults: 5,
       config: visionConfig,
     });
@@ -264,20 +278,22 @@ test("worker enforces search and screenshot result boundaries with fake LitePars
   const countInput = join(directory, "search-count.json");
   await writeFile(
     countInput,
-    JSON.stringify({ searchItems: [textItem("one"), textItem("two"), textItem("three")] }),
+    JSON.stringify({
+      searchItems: [textItem("hit one", 0), textItem("hit two", 1), textItem("hit three", 2)],
+    }),
   );
   const countResult = await executor.execute({
     operation: "search",
     inputPath: countInput,
     stagingDir: join(directory, ".search-count"),
-    phrase: "hit",
-    caseSensitive: false,
+    queries: ["hit"],
+    ...searchDefaults,
     maxResults: 2,
     config,
   });
   assert.equal(countResult.hits.length, 2);
+  assert.deepEqual(countResult.queries, [{ total: 3, pages: [1] }]);
   assert.equal(countResult.truncatedByCount, true);
-  assert.equal(countResult.truncatedByBytes, false);
 
   const bytesInput = join(directory, "search-bytes.json");
   await writeFile(bytesInput, JSON.stringify({ searchItems: [textItem("x".repeat(1024 * 1024))] }));
@@ -285,14 +301,13 @@ test("worker enforces search and screenshot result boundaries with fake LitePars
     operation: "search",
     inputPath: bytesInput,
     stagingDir: join(directory, ".search-bytes"),
-    phrase: "hit",
-    caseSensitive: false,
+    queries: ["x*"],
+    ...searchDefaults,
     maxResults: 2,
     config,
   });
-  assert.equal(bytesResult.hits.length, 0);
-  assert.equal(bytesResult.truncatedByCount, false);
-  assert.equal(bytesResult.truncatedByBytes, true);
+  assert.equal(bytesResult.hits.length, 1);
+  assert.equal(bytesResult.hits[0].text.length, 201);
 
   const invocationLog = join(directory, "screenshot-invocations.log");
   const screenshotInput = join(directory, "screenshots.json");
@@ -388,13 +403,50 @@ test("worker recovers text before writing artifacts and searching", async (t) =>
     operation: "search",
     inputPath,
     stagingDir: join(directory, ".search"),
-    phrase: "Задачи",
-    caseSensitive: false,
+    queries: ["Задачи"],
+    ...searchDefaults,
     maxResults: 10,
     config,
   });
   assert.equal(searched.hits.length, 1);
-  assert.equal(searched.hits[0].text, expected);
+  assert.equal(`${searched.hits[0].text}${searched.hits[0].after}`, expected);
+});
+
+test("search reuses cached page text until the document changes", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "native-worker-search-cache-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await installFakeLiteParse(t, directory);
+  const executor = createNativeExecutor({ timeoutMs: 30_000 });
+  t.after(() => executor.dispose());
+
+  const parseLog = join(directory, "parse.log");
+  const inputPath = join(directory, "document.json");
+  const search = (queries: string[], stagingName: string, password?: string) =>
+    executor.execute({
+      operation: "search",
+      inputPath,
+      stagingDir: join(directory, stagingName),
+      queries,
+      ...searchDefaults,
+      maxResults: 10,
+      config: { ...config, password },
+    });
+  await writeFile(inputPath, JSON.stringify({ parseLog, searchItems: [textItem("alpha beta")] }));
+  const first = await search(["alpha"], ".first");
+  const second = await search(["beta"], ".second");
+  assert.deepEqual([first.cached, second.cached, second.hits[0]?.text], [false, true, "beta"]);
+
+  await writeFile(
+    inputPath,
+    JSON.stringify({ parseLog, searchItems: [textItem("gamma changed text")] }),
+  );
+  const changed = await search(["gamma"], ".changed");
+  assert.deepEqual([changed.cached, changed.hits[0]?.text], [false, "gamma"]);
+
+  const protectedSearch = await search(["gamma"], ".protected-1", "secret");
+  const protectedAgain = await search(["gamma"], ".protected-2", "secret");
+  assert.deepEqual([protectedSearch.cached, protectedAgain.cached], [false, false]);
+  assert.equal((await readFile(parseLog, "utf8")).trim().split("\n").length, 4);
 });
 
 test("failed screenshot cleanup cannot remove an earlier parse artifact", async (t) => {

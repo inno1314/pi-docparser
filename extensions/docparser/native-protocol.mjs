@@ -2,11 +2,12 @@
 
 import { isAbsolute, relative } from "node:path";
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 export const REQUEST_MAX_BYTES = 64 * 1024;
 export const RESPONSE_MAX_BYTES = 1024 * 1024;
 
 const OPERATIONS = new Set(["parse", "search", "screenshot"]);
+const SEARCH_MATCH_MODES = new Set(["glob", "substring", "regex"]);
 
 export class ProtocolValidationError extends Error {
   /** @param {string} message */
@@ -171,19 +172,35 @@ export function validateWorkerRequest(value) {
         "jobId",
         "inputPath",
         "stagingDir",
-        "phrase",
+        "queries",
+        "match",
         "caseSensitive",
+        "fuzzy",
         "maxResults",
         "config",
       ],
       [],
       "search request",
     );
-    const phrase = assertNonemptyString(value.phrase, "request.phrase");
-    if (!phrase.trim() || Buffer.byteLength(phrase, "utf8") > 4 * 1024) {
-      throw new ProtocolValidationError("request.phrase is blank or exceeds its UTF-8 byte limit.");
+    if (!Array.isArray(value.queries) || value.queries.length < 1 || value.queries.length > 20) {
+      throw new ProtocolValidationError("request.queries must contain between 1 and 20 queries.");
+    }
+    value.queries.forEach((/** @type {unknown} */ query, /** @type {number} */ index) => {
+      const text = assertNonemptyString(query, `request.queries[${index}]`);
+      if (!text.trim() || Buffer.byteLength(text, "utf8") > 1024) {
+        throw new ProtocolValidationError(
+          `request.queries[${index}] is blank or exceeds its UTF-8 byte limit.`,
+        );
+      }
+    });
+    if (!SEARCH_MATCH_MODES.has(/** @type {string} */ (value.match))) {
+      throw new ProtocolValidationError("request.match must be glob, substring, or regex.");
     }
     assertBoolean(value.caseSensitive, "request.caseSensitive");
+    assertBoolean(value.fuzzy, "request.fuzzy");
+    if (value.fuzzy && value.match !== "glob") {
+      throw new ProtocolValidationError("request.fuzzy requires glob matching.");
+    }
     assertInteger(value.maxResults, "request.maxResults", 1, 200);
     validateConfig(value.config);
   } else {
@@ -213,20 +230,45 @@ export function validateWorkerRequest(value) {
   return value;
 }
 
-/** @param {Record<string, unknown>} hit @param {string} label */
-function validateHit(hit, label) {
+/** @param {unknown} value @param {string} label */
+function assertRect(value, label) {
+  if (!isRecord(value)) throw new ProtocolValidationError(`${label} must be an object.`);
+  assertKeys(value, ["x", "y", "width", "height"], [], label);
+  for (const key of ["x", "y", "width", "height"]) assertFinite(value[key], `${label}.${key}`);
+}
+
+/** @param {unknown} value @param {string} label @param {number} maximum */
+function assertPageList(value, label, maximum) {
+  if (!Array.isArray(value) || value.length > maximum)
+    throw new ProtocolValidationError(`${label} is invalid.`);
+  for (const page of value) assertInteger(page, `${label} entry`, 1, 2 ** 32 - 1);
+}
+
+/** @param {Record<string, unknown>} hit @param {string} label @param {number} queryCount */
+function validateHit(hit, label, queryCount) {
   assertKeys(
     hit,
-    ["pageNum", "text", "x", "y", "width", "height"],
-    ["fontName", "fontSize", "confidence"],
+    ["query", "pageNum", "text", "before", "after", "x", "y", "width", "height", "source"],
+    ["rects", "confidence", "approximate", "fuzzy"],
     label,
   );
+  assertInteger(hit.query, `${label}.query`, 0, queryCount - 1);
   assertInteger(hit.pageNum, `${label}.pageNum`, 1, 2 ** 32 - 1);
-  assertString(hit.text, `${label}.text`);
+  for (const key of ["text", "before", "after"]) assertString(hit[key], `${label}.${key}`);
   for (const key of ["x", "y", "width", "height"]) assertFinite(hit[key], `${label}.${key}`);
-  if ("fontName" in hit) assertString(hit.fontName, `${label}.fontName`);
-  for (const key of ["fontSize", "confidence"])
-    if (key in hit) assertFinite(hit[key], `${label}.${key}`);
+  if (hit.source !== "text" && hit.source !== "ocr")
+    throw new ProtocolValidationError(`${label}.source must be text or ocr.`);
+  if ("rects" in hit) {
+    if (!Array.isArray(hit.rects) || hit.rects.length < 2 || hit.rects.length > 8)
+      throw new ProtocolValidationError(`${label}.rects is invalid.`);
+    hit.rects.forEach((/** @type {unknown} */ rect, /** @type {number} */ index) =>
+      assertRect(rect, `${label}.rects[${index}]`),
+    );
+  }
+  if ("confidence" in hit) assertFinite(hit.confidence, `${label}.confidence`);
+  for (const key of ["approximate", "fuzzy"])
+    if (key in hit && hit[key] !== true)
+      throw new ProtocolValidationError(`${label}.${key} must be true when present.`);
 }
 
 /** Strictly validates a response and matches it to a request. @param {unknown} value @param {Record<string, unknown>} request */
@@ -272,28 +314,55 @@ export function validateWorkerResponse(value, request) {
   } else if (request.operation === "search") {
     assertKeys(
       result,
-      ["pageCount", "hits", "truncatedByCount", "truncatedByBytes"],
+      [
+        "pageCount",
+        "queries",
+        "hits",
+        "pages",
+        "emptyPages",
+        "ocrPages",
+        "truncatedByCount",
+        "cached",
+      ],
       [],
       "search result",
     );
-    assertInteger(
-      result.pageCount,
-      "search result.pageCount",
-      0,
-      /** @type {number} */ (/** @type {Record<string, unknown>} */ (request.config).maxPages),
+    const maxPages = /** @type {number} */ (
+      /** @type {Record<string, unknown>} */ (request.config).maxPages
     );
-    if (
-      !Array.isArray(result.hits) ||
-      result.hits.length > /** @type {number} */ (request.maxResults)
-    )
+    const maxResults = /** @type {number} */ (request.maxResults);
+    const queryCount = /** @type {unknown[]} */ (request.queries).length;
+    assertInteger(result.pageCount, "search result.pageCount", 0, maxPages);
+    if (!Array.isArray(result.queries) || result.queries.length !== queryCount)
+      throw new ProtocolValidationError("search result.queries does not match the request.");
+    result.queries.forEach((/** @type {unknown} */ summary, /** @type {number} */ index) => {
+      const label = `search result.queries[${index}]`;
+      if (!isRecord(summary)) throw new ProtocolValidationError(`${label} must be an object.`);
+      assertKeys(summary, ["total", "pages"], [], label);
+      assertInteger(summary.total, `${label}.total`, 0, Number.MAX_SAFE_INTEGER);
+      assertPageList(summary.pages, `${label}.pages`, maxPages);
+    });
+    if (!Array.isArray(result.hits) || result.hits.length > maxResults)
       throw new ProtocolValidationError("search result.hits is invalid.");
     result.hits.forEach((/** @type {unknown} */ hit, /** @type {number} */ index) => {
       if (!isRecord(hit))
         throw new ProtocolValidationError(`search result.hits[${index}] must be an object.`);
-      validateHit(hit, `search result.hits[${index}]`);
+      validateHit(hit, `search result.hits[${index}]`, queryCount);
     });
+    if (!Array.isArray(result.pages) || result.pages.length > maxResults)
+      throw new ProtocolValidationError("search result.pages is invalid.");
+    result.pages.forEach((/** @type {unknown} */ page, /** @type {number} */ index) => {
+      const label = `search result.pages[${index}]`;
+      if (!isRecord(page)) throw new ProtocolValidationError(`${label} must be an object.`);
+      assertKeys(page, ["pageNum", "width", "height"], [], label);
+      assertInteger(page.pageNum, `${label}.pageNum`, 1, 2 ** 32 - 1);
+      assertFinite(page.width, `${label}.width`);
+      assertFinite(page.height, `${label}.height`);
+    });
+    assertPageList(result.emptyPages, "search result.emptyPages", maxPages);
+    assertPageList(result.ocrPages, "search result.ocrPages", maxPages);
     assertBoolean(result.truncatedByCount, "search result.truncatedByCount");
-    assertBoolean(result.truncatedByBytes, "search result.truncatedByBytes");
+    assertBoolean(result.cached, "search result.cached");
   } else {
     assertKeys(result, ["screenshotDir", "screenshots", "totalBytes"], [], "screenshot result");
     if (result.screenshotDir !== request.outputDir)

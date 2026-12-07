@@ -20,7 +20,8 @@ import {
   MAX_PAGE_SELECTION_TOKENS,
   MAX_RESULTS,
   MAX_SCREENSHOT_PAGES,
-  MAX_SEARCH_PHRASE_BYTES,
+  MAX_SEARCH_QUERIES,
+  MAX_SEARCH_QUERY_BYTES,
   MIN_DPI,
   PARSED_ARTIFACT_MAX_BYTES,
   SCREENSHOT_FILE_MAX_BYTES,
@@ -69,7 +70,9 @@ test("resource policy constants match the named defaults and hard limits", () =>
   assert.equal(MAX_DPI, 300);
   assert.equal(DEFAULT_MAX_RESULTS, 50);
   assert.equal(MAX_RESULTS, 200);
-  assert.equal(MAX_SEARCH_PHRASE_BYTES, 4 * 1024);
+  // native-protocol.mjs repeats these search limits.
+  assert.equal(MAX_SEARCH_QUERIES, 20);
+  assert.equal(MAX_SEARCH_QUERY_BYTES, 1024);
   assert.equal(MAX_PAGE_SELECTION_BYTES, 16 * 1024);
   assert.equal(MAX_PAGE_SELECTION_TOKENS, 1000);
   assert.equal(MAX_PAGE_SELECTION_EXPANSION, 1000);
@@ -186,7 +189,11 @@ test("parse, search, and screenshot TypeBox schemas expose every resource maximu
   assertRange(DocumentSearchSchema, "maxPages", 1, MAX_PAGES);
   assertRange(DocumentSearchSchema, "dpi", MIN_DPI, MAX_DPI);
   assertRange(DocumentSearchSchema, "maxResults", 1, MAX_RESULTS);
-  assert.equal(schemaProperty(DocumentSearchSchema, "phrase").maxLength, MAX_SEARCH_PHRASE_BYTES);
+  const queries = schemaProperty(DocumentSearchSchema, "queries");
+  assert.equal(queries.maxItems, MAX_SEARCH_QUERIES);
+  const queryItems = queries.items;
+  assert.ok(typeof queryItems === "object" && queryItems !== null && "maxLength" in queryItems);
+  assert.equal(queryItems.maxLength, MAX_SEARCH_QUERY_BYTES);
   assert.equal(
     schemaProperty(DocumentSearchSchema, "targetPages").maxLength,
     MAX_PAGE_SELECTION_BYTES,

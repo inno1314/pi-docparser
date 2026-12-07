@@ -6,13 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- replaced `document_search`'s `phrase` with `queries` (1–20 keywords per call, 1 KiB each) and `match: "glob" | "substring" | "regex"`; hits now carry the query index, the matched text with context, and a text or OCR source, and their boxes cover the match rather than the whole text item
+- removed the automatic fuzzy fallback that returned near-miss words when no exact match existed; fuzzy matching is now opt-in with `fuzzy: true`
+
 ### Added
 
 - added a signed universal Apple Vision OCR helper for macOS 14 or newer, with Neural Engine preference, line bounding boxes, confidence values, language mapping, and bounded parallel page batches
 - added `ocrEngine: "auto" | "vision" | "tesseract"` to parsing and search; automatic mode preserves native text first, prefers Vision on macOS, and falls back to LiteParse/Tesseract
+- added keyword search with whole-word globs (`квант*`, `?`, standalone `*` for one word), substring and regex modes, case/accent/`ё`-insensitive matching, and matches across line breaks, hyphenated word breaks, and letter-spaced glyphs
+- added per-query match totals and page lists that cover every match, fair sharing of `maxResults` between queries, multi-line hit boxes, and a report of pages without extractable text
+- added a private, bounded on-disk cache of parsed and OCRed page text, so repeated searches of an unchanged document skip parsing and OCR
+- made the tools self-describing for agents that see only tool descriptions and CLI help: `document_search` and `document_parse` descriptions say when to search instead of parsing and grepping, parse results point to `document_search`, and unmatched glob queries get hints to try `word*` or `fuzzy: true`
 
 ### Fixed
 
+- showed the model every returned search hit instead of the first 20 lines
+- recovered short misdecoded Cyrillic words (`в`, `что`, `где`), initials, abbreviations (`ВМК`, `гг.`), LaTeX T2A `ё` and `«»`, and briefly worded pages of an affected document, so search finds them
 - converted supported Office documents to PDF in the isolated worker with a job-owned LibreOffice profile, avoiding direct native PPTX parsing crashes
 - restored DocParser startup in Oh My Pi and moved dependency installation progress to the status bar
 - preserved valid accented text by requiring evidence of misdecoded Cyrillic before repairing native PDF text

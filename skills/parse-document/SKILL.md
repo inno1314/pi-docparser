@@ -4,7 +4,7 @@ description: >-
   Use this skill when the user wants to parse, search, or visually inspect local documents such as PDFs,
   Word/DOCX files, PowerPoint/PPTX decks, Excel/XLSX/CSV spreadsheets, or images such as PNG, JPG,
   TIFF, and WebP. It helps the agent use the pi-docparser tools efficiently: document_parse for text/JSON
-  extraction, document_search for phrase locations and bounding boxes, and document_screenshot for visual
+  extraction, document_search for keyword locations and bounding boxes, and document_screenshot for visual
   page inspection.
 license: MIT
 compatibility: >-
@@ -22,7 +22,7 @@ Use the dedicated document tools as the default interface. Do not fall back to m
 ## Tool routing
 
 - Use `document_parse` to extract text or JSON from a local document.
-- Use `document_search` to find a phrase and get page numbers plus bounding boxes for citations/source locations.
+- Use `document_search` to find keywords and get every match with page numbers, bounding boxes, and context for citations/source locations.
 - Use `document_screenshot` to render pages as PNG image blocks when visual layout matters.
 
 Recommended workflow for known text: `document_search` first, then `document_screenshot` only for relevant pages.
@@ -83,11 +83,26 @@ Use `document_search` when the user asks:
 
 - where text appears
 - for source/citation locations
-- to find all mentions of a phrase
+- to find all mentions of a word, phrase, or term family
 - to identify pages that should be inspected visually
 
+Put all keywords for one document in a single call's `queries` array (up to 20). The document is parsed and OCRed once per call, and page text is cached, so a follow-up search of the same unchanged file is fast.
+
+Choose `match` deliberately:
+
+- `glob` (default) matches whole words, ignoring case, accents, punctuation between words, and `ё`/`е`. Use `word*` for word forms (`ключ*` finds `ключа`, `ключей`), `?` for one letter, and a standalone `*` for any one word (`протокол * ключ*`).
+- `substring` matches fragments inside words and symbol-heavy text such as file names or formulas.
+- `regex` takes a JavaScript regular expression on the original text. Use `(?<!\p{L})` rather than `\b` for non-Latin word boundaries.
+
+Read the result in this order:
+
+1. Each query's total and page list cover every match, even when detailed hits are capped by `maxResults` (shared between queries).
+2. Pages reported without extractable text are blind spots. If OCR was off, retry without `ocr: "off"`. Otherwise, inspect them with `document_screenshot`.
+3. Hits marked `~` have estimated boxes inside an OCR line or word. Hits marked `fuzzy` are approximate spelling matches.
+
+Use `fuzzy: true` only for OCR-heavy scans where misread letters are likely.
+
 `maxPages` defaults to `100`. For documents larger than 100 pages, pass `maxPages: 1000` to search the full document, or specify `targetPages` (e.g. `"100-300"`).
-Use `maxResults` to cap broad searches.
 
 ## Screenshot workflow
 
@@ -125,7 +140,7 @@ Do not use these removed options:
 Alternatives:
 
 - use `format: "json"` for LiteParse v2 `textItems` bounding boxes
-- use `document_search` for phrase-level bounding boxes
+- use `document_search` for keyword-level bounding boxes
 - use `document_screenshot` for visual layout checks
 - use `targetPages` to narrow extraction
 
@@ -158,11 +173,11 @@ Use `document_parse` with:
 
 Then inspect the JSON file with `read`.
 
-### Locate a phrase for citation
+### Locate keywords for citation
 
 Use `document_search` with:
 
-- `phrase`
+- `queries` holding every keyword at once
 - `targetPages` when possible
 - `maxResults` for broad searches
 

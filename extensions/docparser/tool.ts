@@ -138,6 +138,7 @@ function buildSummary(options: {
     `Output format: ${options.outputFormat}`,
     `Pages parsed: ${options.pageCount}`,
     `Parsed output saved to: ${options.outputPath}`,
+    "To find where words occur, call document_search on the original document instead of searching this output: it returns page numbers and positions, OCRs scans, and matches word forms.",
   ];
   if (options.screenshotDir) {
     lines.push(`Screenshots saved to: ${options.screenshotDir}`);
@@ -169,10 +170,11 @@ export function registerDocumentParseTool(pi: ExtensionAPI, executor: NativeExec
     name: "document_parse",
     label: "Document Parse",
     description:
-      "Parse local documents with bundled LiteParse v2 support. Supports PDF, DOCX, PPTX, XLSX, CSV, and common images. Returns bounded projected text or JSON saved to temp files plus metadata and optional screenshots.",
+      "Extract the text or JSON of a local PDF, Word, PowerPoint, spreadsheet, or image into a temp file for reading or summarizing. To find where words occur, use document_search instead; its hits carry page numbers and positions, which parsed text lacks.",
     promptSnippet:
-      "Parse local documents to text or stable projected JSON with OCR, bounding boxes, page ranges, password support, offline OCR data, and optional screenshots.",
+      "Parse local documents to text or stable projected JSON with OCR, bounding boxes, page ranges, password support, offline OCR data, and optional screenshots. Use document_search, not parsing plus grep, to locate words.",
     promptGuidelines: [
+      "To find where words or phrases occur, call document_search instead of parsing and grepping the output: parsed text has no page numbers, and document_search OCRs scans and matches word forms.",
       "Use this tool instead of composing LiteParse CLI commands manually when the user wants local document parsing.",
       "Pass PPTX and other supported Office documents directly. The isolated worker converts them to PDF before parsing; do not ask the user or model to run LibreOffice.",
       "OCR auto mode extracts native text first, then prefers Apple Vision on macOS and falls back to Tesseract. Use ocrEngine only when the user requests a specific backend.",
