@@ -67,6 +67,7 @@ class FakeExecutor implements NativeExecutor {
       await writeFile(job.outputPath, `${"preview line\n".repeat(30)}${"x".repeat(3_000)}`);
       return {
         pageCount: 2,
+        totalPages: 2,
         outputBytes: (await readFile(job.outputPath)).byteLength,
         outputPath: job.outputPath,
         cached: false,
@@ -79,6 +80,7 @@ class FakeExecutor implements NativeExecutor {
         configured ??
         this.searchResult ?? {
           pageCount: 1,
+          totalPages: 1,
           queries: job.queries.map(() => ({ total: 0, pages: [] })),
           hits: [],
           pages: [],
@@ -232,6 +234,7 @@ function searchHit(index: number, context = ""): NativeSearchHit {
 function searchResult(hits: NativeSearchHit[]): NativeSearchResult {
   return {
     pageCount: 3,
+    totalPages: 412,
     queries: [
       { total: 250, pages: [1, 2] },
       { total: 0, pages: [] },
@@ -266,7 +269,8 @@ test("search shows the model per-query totals, coverage gaps, and every returned
     [["alpha", "beta"], "glob", false, false],
   );
   const text: string = result.content[0].text;
-  assert.match(text, /Pages searched: 3 \(page text reused from cache\)/);
+  assert.match(text, /Pages searched: 3 of 412 \(page text reused from cache\)/);
+  assert.match(text, /Note: Searched the first 3 of 412 pages \(maxPages limit\)/);
   assert.match(text, /\[1\] "alpha": 250 matches on 2 pages: 1-2/);
   assert.match(text, /\[2\] "beta": no matches/);
   assert.match(text, /Hint: glob matches whole words only; add \* .*e\.g\. "beta\*"/);
@@ -308,6 +312,7 @@ test("a folder path searches every supported document, shares maxResults, and sk
     await writeFile(join(directory, name), "%PDF-1.4\n");
   const document = (pages: number[], totals: number[], hits: NativeSearchHit[]) => ({
     pageCount: 2,
+    totalPages: 2,
     queries: totals.map((total) => ({ total, pages: total > 0 ? pages : [] })),
     hits,
     pages: pages.map((pageNum) => ({ pageNum, width: 600, height: 800 })),

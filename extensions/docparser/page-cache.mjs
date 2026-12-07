@@ -27,7 +27,7 @@ import { join } from "node:path";
  */
 
 // Bump when the cached page projection or text extraction changes.
-const CACHE_FORMAT = 2;
+const CACHE_FORMAT = 3;
 const CACHE_MAX_BYTES = 256 * 1024 * 1024;
 const ENTRY_MAX_BYTES = 64 * 1024 * 1024;
 const ENTRY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;

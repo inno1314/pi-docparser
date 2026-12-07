@@ -46,6 +46,8 @@ async function installFakeLiteParse(t: TestContext, directory: string): Promise<
 export class LiteParse {
   constructor(config) { this.config = config; }
   async parse(inputPath) {
+    // A single-page document: page-count probes for later pages find nothing.
+    if (this.config.targetPages && this.config.targetPages !== "1") return { text: "", pages: [] };
     const control = JSON.parse(await readFile(inputPath, "utf8"));
     if (control.parseLog) await appendFile(control.parseLog, "parse\\n");
     const textItems = control.searchItems ?? [];
@@ -116,6 +118,7 @@ test("real worker parses, searches, and screenshots a minimal PDF through bounde
     config,
   });
   assert.equal(parsed.pageCount, 1);
+  assert.equal(parsed.totalPages, 1);
   assert.equal(parsed.outputPath, outputPath);
   assert.equal((await stat(outputPath)).size, parsed.outputBytes);
   const output = JSON.parse(await readFile(outputPath, "utf8"));
@@ -167,6 +170,54 @@ test("real worker parses, searches, and screenshots a minimal PDF through bounde
     (await readFile(screenshots.screenshots[0].outputPath)).subarray(0, 8),
     Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
   );
+});
+
+test("real worker counts every page of a document longer than the parsed range", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "native-worker-page-count-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const pageCount = 5;
+  const objects = ["<< /Type /Catalog /Pages 2 0 R >>", ""];
+  const kids: string[] = [];
+  for (let page = 1; page <= pageCount; page += 1) {
+    const pageObject = objects.length + 1;
+    const draw = `BT /F1 24 Tf 72 700 Td (Page ${page}) Tj ET\n`;
+    kids.push(`${pageObject} 0 R`);
+    objects.push(
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${pageObject + 2} 0 R >> >> /Contents ${pageObject + 1} 0 R >>`,
+      `<< /Length ${draw.length} >>\nstream\n${draw}endstream`,
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    );
+  }
+  objects[1] = `<< /Type /Pages /Kids [${kids.join(" ")}] /Count ${pageCount} >>`;
+  let pdf = "%PDF-1.4\n";
+  const offsets = objects.map((body, index) => {
+    const offset = pdf.length;
+    pdf += `${index + 1} 0 obj\n${body}\nendobj\n`;
+    return `${String(offset).padStart(10, "0")} 00000 n \n`;
+  });
+  const xref = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.join("")}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  const inputPath = join(directory, "five-pages.pdf");
+  await writeFile(inputPath, pdf, "latin1");
+
+  const executor = createNativeExecutor({ timeoutMs: 30_000 });
+  t.after(() => executor.dispose());
+  const search = (stagingName: string, pageConfig: Partial<LiteParseToolConfig>) =>
+    executor.execute({
+      operation: "search",
+      inputPath,
+      stagingDir: join(directory, stagingName),
+      queries: ["page"],
+      ...searchDefaults,
+      maxResults: 10,
+      config: { ...config, maxPages: 2, ...pageConfig },
+    });
+  const firstPages = await search(".first", {});
+  assert.deepEqual([firstPages.pageCount, firstPages.totalPages], [2, 5]);
+  const selected = await search(".selected", { targetPages: "4" });
+  assert.deepEqual([selected.pageCount, selected.totalPages], [1, 5]);
+  const all = await search(".all", { maxPages: 10 });
+  assert.deepEqual([all.pageCount, all.totalPages, all.queries[0].total], [5, 5, 5]);
 });
 
 test(

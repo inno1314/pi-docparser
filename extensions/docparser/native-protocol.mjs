@@ -271,6 +271,20 @@ function validateHit(hit, label, queryCount) {
       throw new ProtocolValidationError(`${label}.${key} must be true when present.`);
 }
 
+/**
+ * totalPages is null when the worker could not count pages, else at least the parsed count.
+ * @param {Record<string, unknown>} result @param {string} label
+ */
+function assertTotalPages(result, label) {
+  if (result.totalPages === null) return;
+  assertInteger(
+    result.totalPages,
+    `${label}.totalPages`,
+    /** @type {number} */ (result.pageCount),
+    2 ** 32 - 1,
+  );
+}
+
 /** Strictly validates a response and matches it to a request. @param {unknown} value @param {Record<string, unknown>} request */
 export function validateWorkerResponse(value, request) {
   if (!isRecord(value)) throw new ProtocolValidationError("Response must be an object.");
@@ -301,13 +315,19 @@ export function validateWorkerResponse(value, request) {
     throw new ProtocolValidationError("response.result must be an object.");
   const result = value.result;
   if (request.operation === "parse") {
-    assertKeys(result, ["pageCount", "outputBytes", "outputPath", "cached"], [], "parse result");
+    assertKeys(
+      result,
+      ["pageCount", "totalPages", "outputBytes", "outputPath", "cached"],
+      [],
+      "parse result",
+    );
     assertInteger(
       result.pageCount,
       "parse result.pageCount",
       0,
       /** @type {number} */ (/** @type {Record<string, unknown>} */ (request.config).maxPages),
     );
+    assertTotalPages(result, "parse result");
     assertInteger(result.outputBytes, "parse result.outputBytes", 0, 256 * 1024 * 1024);
     if (result.outputPath !== request.outputPath)
       throw new ProtocolValidationError("Parse output path mismatch.");
@@ -317,6 +337,7 @@ export function validateWorkerResponse(value, request) {
       result,
       [
         "pageCount",
+        "totalPages",
         "queries",
         "hits",
         "pages",
@@ -334,6 +355,7 @@ export function validateWorkerResponse(value, request) {
     const maxResults = /** @type {number} */ (request.maxResults);
     const queryCount = /** @type {unknown[]} */ (request.queries).length;
     assertInteger(result.pageCount, "search result.pageCount", 0, maxPages);
+    assertTotalPages(result, "search result");
     if (!Array.isArray(result.queries) || result.queries.length !== queryCount)
       throw new ProtocolValidationError("search result.queries does not match the request.");
     result.queries.forEach((/** @type {unknown} */ summary, /** @type {number} */ index) => {

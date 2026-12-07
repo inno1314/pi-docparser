@@ -62,6 +62,8 @@ export interface DocumentParseDetails {
   outputPath: string;
   outputDir: string;
   pageCount: number;
+  /** Pages in the whole document, or null when they could not be counted. */
+  totalPages: number | null;
   /** Page text came from the page cache. */
   cached: boolean;
   screenshotCount: number;
@@ -215,6 +217,8 @@ export type NativeJob = NativeParseJob | NativeSearchJob | NativeScreenshotJob;
 
 export interface NativeParseResult {
   pageCount: number;
+  /** Pages in the whole document, or null when they could not be counted. */
+  totalPages: number | null;
   outputBytes: number;
   outputPath: string;
   /** Page text came from the page cache. */
@@ -223,6 +227,8 @@ export interface NativeParseResult {
 
 export interface NativeSearchResult {
   pageCount: number;
+  /** Pages in the whole document, or null when they could not be counted. */
+  totalPages: number | null;
   queries: SearchQuerySummary[];
   hits: NativeSearchHit[];
   /** Sizes of the pages that have returned hits. */

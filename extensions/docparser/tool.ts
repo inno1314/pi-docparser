@@ -4,7 +4,7 @@ import { mkdtemp, open, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { PREVIEW_MAX_BYTES, PREVIEW_MAX_LINES } from "./constants.ts";
+import { MAX_PAGES, PREVIEW_MAX_BYTES, PREVIEW_MAX_LINES } from "./constants.ts";
 import { appendDoctorHint, isDependencySetupMessage } from "./deps.ts";
 import { resolveDocumentTarget } from "./input.ts";
 import { formatNativeExecutionError, NativeExecutionError } from "./native-executor.ts";
@@ -125,6 +125,9 @@ function buildSummary(options: {
   outputFormat: DocumentOutputFormat;
   outputPath: string;
   pageCount: number;
+  totalPages: number | null;
+  /** targetPages was given, so unparsed pages are expected. */
+  pageSelection: boolean;
   cached: boolean;
   screenshotCount: number;
   screenshotDir?: string;
@@ -137,10 +140,18 @@ function buildSummary(options: {
     `Parsed document: ${options.sourcePath}`,
     `Resolved path: ${options.resolvedPath}`,
     `Output format: ${options.outputFormat}`,
-    `Pages parsed: ${options.pageCount}${options.cached ? " (page text reused from cache)" : ""}`,
+    `Pages parsed: ${options.pageCount}${options.totalPages !== null && options.totalPages > options.pageCount ? ` of ${options.totalPages}` : ""}${options.cached ? " (page text reused from cache)" : ""}`,
     `Parsed output saved to: ${options.outputPath}`,
     "To find where words occur, call document_search on the original document instead of searching this output: it returns page numbers and positions, OCRs scans, and matches word forms.",
   ];
+  if (
+    !options.pageSelection &&
+    options.totalPages !== null &&
+    options.totalPages > options.pageCount
+  )
+    lines.push(
+      `Parsing stopped at the maxPages limit; ${options.totalPages - options.pageCount} pages were not parsed. Increase maxPages (maximum ${MAX_PAGES}) or pass targetPages for the rest.`,
+    );
   if (options.screenshotDir) {
     lines.push(`Screenshots saved to: ${options.screenshotDir}`);
     lines.push(`Screenshot count: ${options.screenshotCount}`);
@@ -240,6 +251,8 @@ export function registerDocumentParseTool(pi: ExtensionAPI, executor: NativeExec
           outputFormat,
           outputPath,
           pageCount: parseResult.pageCount,
+          totalPages: parseResult.totalPages,
+          pageSelection: plan.parserConfig.targetPages !== undefined,
           cached: parseResult.cached,
           screenshotCount: screenshotResult.screenshotCount,
           screenshotDir: screenshotResult.screenshotDir,
@@ -255,6 +268,7 @@ export function registerDocumentParseTool(pi: ExtensionAPI, executor: NativeExec
           outputPath,
           outputDir,
           pageCount: parseResult.pageCount,
+          totalPages: parseResult.totalPages,
           cached: parseResult.cached,
           screenshotCount: screenshotResult.screenshotCount,
           screenshotDir: screenshotResult.screenshotDir,

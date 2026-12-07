@@ -324,8 +324,16 @@ export function registerDocumentSearchTool(pi: ExtensionAPI, executor: NativeExe
         const totalMatches = querySummaries.reduce((sum, summary) => sum + summary.total, 0);
         const returned = results.reduce((sum, result) => sum + result.hits.length, 0);
         const effectiveMaxPages = params.maxPages ?? DEFAULT_MAX_PAGES;
+        // Unknown totals (null) fall back to "the parse filled maxPages".
         const stoppedAtMaxPages = (result: SearchedDocument) =>
-          !params.targetPages && result.pageCount >= effectiveMaxPages;
+          !params.targetPages &&
+          (result.totalPages === null
+            ? result.pageCount >= effectiveMaxPages
+            : result.totalPages > result.pageCount);
+        const pagesOf = (result: SearchedDocument) =>
+          result.totalPages !== null && result.totalPages > result.pageCount
+            ? `${result.pageCount} of ${result.totalPages}`
+            : String(result.pageCount);
         const emptyPagesNote = (result: SearchedDocument) =>
           `pages without extractable text: ${formatPageRanges(result.emptyPages)}; matches there cannot be found. ${
             parserConfig.ocrEnabled
@@ -356,7 +364,7 @@ export function registerDocumentSearchTool(pi: ExtensionAPI, executor: NativeExe
           lines.push(
             `Searched document: ${target.sourcePath}`,
             `Resolved path: ${target.resolvedPath}`,
-            `Pages searched: ${result.pageCount}${result.cached ? " (page text reused from cache)" : ""}`,
+            `Pages searched: ${pagesOf(result)}${result.cached ? " (page text reused from cache)" : ""}`,
             matchLine,
             "Queries:",
           );
@@ -422,7 +430,9 @@ export function registerDocumentSearchTool(pi: ExtensionAPI, executor: NativeExe
               ? [`  ${result.sourcePath}: ${emptyPagesNote(result)}`]
               : []),
             ...(stoppedAtMaxPages(result)
-              ? [`  ${result.sourcePath}: stopped at the maxPages limit (${effectiveMaxPages})`]
+              ? [
+                  `  ${result.sourcePath}: stopped at the maxPages limit after ${pagesOf(result)} pages`,
+                ]
               : []),
           ]);
           if (notes.length > 0) {
@@ -447,7 +457,9 @@ export function registerDocumentSearchTool(pi: ExtensionAPI, executor: NativeExe
           }
           if (stoppedAtMaxPages(result)) {
             lines.push(
-              `Note: Search stopped at the maxPages limit (${effectiveMaxPages}). If the document has more pages, increase maxPages (maximum ${MAX_PAGES}) or pass targetPages.`,
+              result.totalPages === null
+                ? `Note: Search stopped at the maxPages limit (${effectiveMaxPages}). If the document has more pages, increase maxPages (maximum ${MAX_PAGES}) or pass targetPages.`
+                : `Note: Searched the first ${result.pageCount} of ${result.totalPages} pages (maxPages limit). Increase maxPages (maximum ${MAX_PAGES}) or pass targetPages for the rest.`,
             );
           }
         }

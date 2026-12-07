@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows semantic versioning.
 
+## [Unreleased]
+
+### Added
+
+- reported the document's total page count in `document_parse` and `document_search` results (`100 of 607`), with an explicit note when `maxPages` stopped the work early
+
 ## [5.0.0] - 2026-12-07
 
 ### Breaking Changes

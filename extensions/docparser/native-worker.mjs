@@ -59,14 +59,12 @@ function liteParseConfig(request) {
  * Uses native text first, then Apple Vision on macOS, with LiteParse OCR as the auto fallback.
  * @param {Record<string, unknown>} request
  * @param {typeof import("@llamaindex/liteparse")} liteparse
+ * @param {string} inputPath document or its PDF conversion
+ * @param {Partial<import("@llamaindex/liteparse").LiteParseConfig>} config
  */
-async function parseWithConfiguredOcr(request, liteparse) {
+async function parseWithConfiguredOcr(request, liteparse, inputPath, config) {
   const wireConfig = /** @type {Record<string, unknown>} */ (request.config);
-  const config = liteParseConfig(request);
   const stagingDir = /** @type {string} */ (request.stagingDir);
-  const sourceInputPath = /** @type {string} */ (request.inputPath);
-  const inputPath = await convertOfficeToPdf(sourceInputPath, stagingDir);
-  if (inputPath !== sourceInputPath) config.password = undefined;
   const engine = /** @type {"auto" | "vision" | "tesseract"} */ (wireConfig.ocrEngine ?? "auto");
 
   if (!config.ocrEnabled || config.ocrServerUrl || engine === "tesseract") {
@@ -118,13 +116,78 @@ async function parseWithConfiguredOcr(request, liteparse) {
   return recoverParseText(await new liteparse.LiteParse(config).parse(inputPath));
 }
 
+/**
+ * Counts the document's pages by probing single pages: exponential search
+ * past the last known page, then binary search. Each probe parses one page
+ * without OCR, so this costs milliseconds even for long documents.
+ * @param {typeof import("@llamaindex/liteparse")} liteparse
+ * @param {string} inputPath
+ * @param {string | undefined} password
+ * @param {number} lastKnownPage a page number known to exist, or 0
+ */
+async function countPages(liteparse, inputPath, password, lastKnownPage) {
+  /** @param {number} pageNum */
+  const exists = async (pageNum) =>
+    (
+      await new liteparse.LiteParse({
+        quiet: true,
+        ocrEnabled: false,
+        maxPages: 1,
+        targetPages: String(pageNum),
+        password,
+      }).parse(inputPath)
+    ).pages.length > 0;
+  let low = lastKnownPage;
+  let high = Math.max(1, lastKnownPage * 2);
+  while (await exists(high)) {
+    low = high;
+    high *= 2;
+    if (high > 2 ** 31) throw new Error("Page count probe did not terminate.");
+  }
+  while (high - low > 1) {
+    const middle = Math.floor((low + high) / 2);
+    if (await exists(middle)) low = middle;
+    else high = middle;
+  }
+  return low;
+}
+
+/**
+ * Converts Office documents, parses with the configured OCR, and counts the
+ * document's pages. `totalPages` is null when counting fails.
+ * @param {Record<string, unknown>} request
+ * @param {typeof import("@llamaindex/liteparse")} liteparse
+ */
+async function parseDocument(request, liteparse) {
+  const config = liteParseConfig(request);
+  const sourceInputPath = /** @type {string} */ (request.inputPath);
+  const inputPath = await convertOfficeToPdf(
+    sourceInputPath,
+    /** @type {string} */ (request.stagingDir),
+  );
+  if (inputPath !== sourceInputPath) config.password = undefined;
+  const parseResult = await parseWithConfiguredOcr(request, liteparse, inputPath, config);
+  const parsed = parseResult.pages.length;
+  // Without targetPages, a short parse ended at the last page.
+  const totalPages =
+    !config.targetPages && parsed < /** @type {number} */ (config.maxPages)
+      ? parsed
+      : await countPages(
+          liteparse,
+          inputPath,
+          config.password,
+          Math.max(0, ...parseResult.pages.map((page) => page.pageNum)),
+        ).catch(() => null);
+  return { parseResult, totalPages };
+}
+
 /** @param {Record<string, unknown>} request @param {typeof import("@llamaindex/liteparse")} liteparse */
 async function runParse(request, liteparse) {
   const stagingDir = /** @type {string} */ (request.stagingDir);
   const outputPath = /** @type {string} */ (request.outputPath);
   await requireAbsent(outputPath, "Parse output");
   const partialPath = join(stagingDir, `${basename(outputPath)}.partial`);
-  const { pages, cached } = await loadDocumentPages(request, liteparse);
+  const { pages, totalPages, cached } = await loadDocumentPages(request, liteparse);
   const metadata = await writeParseOutputFile(
     { pages, text: pages.map((page) => page.text).join("\n\n") },
     /** @type {"text" | "json"} */ (
@@ -135,7 +198,13 @@ async function runParse(request, liteparse) {
     PARSED_ARTIFACT_MAX_BYTES,
   );
   await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
-  return { pageCount: metadata.pageCount, outputBytes: metadata.bytes, outputPath, cached };
+  return {
+    pageCount: metadata.pageCount,
+    totalPages,
+    outputBytes: metadata.bytes,
+    outputPath,
+    cached,
+  };
 }
 
 /**
@@ -155,17 +224,25 @@ async function loadDocumentPages(request, liteparse) {
     const cached = await readPageCache(key);
     if (cached !== undefined) {
       try {
-        return { pages: projectDocumentPages(cached), cached: true };
+        const entry = /** @type {Record<string, unknown>} */ (cached);
+        const totalPages = entry.totalPages;
+        if (totalPages !== null && !Number.isInteger(totalPages))
+          throw new Error("Cached totalPages is invalid.");
+        return {
+          pages: projectDocumentPages(entry.pages),
+          totalPages: /** @type {number | null} */ (totalPages),
+          cached: true,
+        };
       } catch {
         // A malformed entry is replaced below.
       }
     }
   }
-  const parseResult = await parseWithConfiguredOcr(request, liteparse);
+  const { parseResult, totalPages } = await parseDocument(request, liteparse);
   const pages = projectDocumentPages(parseResult.pages);
   // Skip caching when the file changed while it was being parsed.
-  if (key && key === (await cacheKey())) await writePageCache(key, pages);
-  return { pages, cached: false };
+  if (key && key === (await cacheKey())) await writePageCache(key, { totalPages, pages });
+  return { pages, totalPages, cached: false };
 }
 
 /** @param {Record<string, unknown>} request @param {typeof import("@llamaindex/liteparse")} liteparse */
@@ -179,8 +256,13 @@ async function runSearch(request, liteparse) {
       fuzzy: /** @type {boolean} */ (request.fuzzy),
       maxResults: /** @type {number} */ (request.maxResults),
     };
-    const { pages, cached } = await loadDocumentPages(request, liteparse);
-    return { pageCount: pages.length, ...searchPages(pages, queries, options), cached };
+    const { pages, totalPages, cached } = await loadDocumentPages(request, liteparse);
+    return {
+      pageCount: pages.length,
+      totalPages,
+      ...searchPages(pages, queries, options),
+      cached,
+    };
   } finally {
     await rm(stagingDir, { recursive: true, force: true });
   }

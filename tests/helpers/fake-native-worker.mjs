@@ -76,6 +76,7 @@ if (request.operation === "parse") {
   await writeFile(request.outputPath, output);
   result = {
     pageCount: 1,
+    totalPages: 1,
     outputBytes: Buffer.byteLength(output),
     outputPath: request.outputPath,
     cached: false,
@@ -83,6 +84,7 @@ if (request.operation === "parse") {
 } else if (request.operation === "search") {
   result = {
     pageCount: 1,
+    totalPages: 1,
     queries: request.queries.map(() => ({ total: 0, pages: [] })),
     hits: [],
     pages: [],

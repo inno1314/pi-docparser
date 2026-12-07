@@ -231,6 +231,8 @@ Requests are rejected rather than silently clamped.
 
 `maxPages` counts pages actually parsed or explicitly selected, not the highest sparse page number. For example, `targetPages: "2,100"` selects two pages. `document_parse.screenshotPages` is optional and creates no screenshots when omitted; when supplied, it follows the same explicit four-page limit.
 
+Parse and search results report the document's total page count next to the pages processed (`Pages searched: 100 of 607`), so a reached `maxPages` limit is explicit. The total is counted by probing single pages without OCR, which takes milliseconds.
+
 Safety budgets:
 
 - parsed text or JSON artifact: 256 MiB
