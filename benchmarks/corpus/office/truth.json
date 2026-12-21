@@ -1,0 +1,48 @@
+[
+  {
+    "file": "harbor-bench.pptx",
+    "kind": "office",
+    "pages": [
+      "Volunteer repair clinic Harbor Bench Members will repair lamps and small appliances at two worktables. Запись на ремонт Intake opens at 09:30. Volunteers log each repair. Approved budget $1,845.75",
+      "Clinic schedule Harbor Bench 09:30 Intake desk opens 10:00 First repair session 13:15 Last check-in Run sheet VFR-2608"
+    ],
+    "queries": [
+      { "text": "VFR-2608", "match": "substring", "expected": [0, 1] },
+      { "text": "VFR-26O8", "match": "substring", "expected": [0, 0] },
+      { "text": "harbor bench", "match": "glob", "expected": [1, 1] },
+      { "text": "repair", "match": "glob", "expected": [3, 1] },
+      { "text": "запись на ремонт", "match": "substring", "expected": [1, 0] },
+      { "text": "\\$1,845\\.75", "match": "regex", "expected": [1, 0] }
+    ]
+  },
+  {
+    "file": "kiln-service.docx",
+    "kind": "office",
+    "pages": [
+      "Bellwether kiln service memo Service ticket KB-4106 The kiln stopped heating during the morning shift. Vera Morin tagged the control panel and moved the queued trays to the west rack. Repair approval The approved total is $3,860.50, including parts, labor and a return visit. The kiln must stay idle until the probe passes a second heat cycle. Workshop note Печь остыла. Датчик заменят после осмотра. The hold tag stays on the control panel until sign-off."
+    ],
+    "queries": [
+      { "text": "KB-4106", "match": "substring", "expected": [1] },
+      { "text": "KB-41O6", "match": "substring", "expected": [0] },
+      { "text": "kiln", "match": "glob", "expected": [3] },
+      { "text": "control panel", "match": "glob", "expected": [2] },
+      { "text": "печь остыла", "match": "substring", "expected": [1] },
+      { "text": "$3,860.50", "match": "substring", "expected": [1] }
+    ]
+  },
+  {
+    "file": "north-quay-ledger.xlsx",
+    "kind": "office",
+    "pages": [
+      "North Quay supply ledger Ledger NQ-7310 Stock code Item Qty Rate (USD) Line total (USD) NQ-201 Fuse kit 12 18.75 225.00 NQ-204 Термолента 8 42.50 340.00 NQ-205 Lamp socket 5 91.35 456.75 NQ-209 Крепёж 16 6.25 100.00 Grand total 1121.75 Training data: quantities and rates are fictional."
+    ],
+    "queries": [
+      { "text": "NQ-7310", "match": "substring", "expected": [1] },
+      { "text": "NQ-731O", "match": "substring", "expected": [0] },
+      { "text": "\\bNQ-20[0-9]\\b", "match": "regex", "expected": [4] },
+      { "text": "термолента", "match": "glob", "expected": [1] },
+      { "text": "1121.75", "match": "substring", "expected": [1] },
+      { "text": "1121.57", "match": "substring", "expected": [0] }
+    ]
+  }
+]

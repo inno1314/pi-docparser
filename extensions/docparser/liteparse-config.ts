@@ -10,28 +10,6 @@ import {
 import { parsePageSelection, resolveScreenshotSelection } from "./input.ts";
 import type { DocumentParseParams, DocumentParsePlan, LiteParseToolConfig } from "./types.ts";
 
-export const REMOVED_V1_OPTIONS = [
-  "preciseBoundingBox",
-  "preserveLayoutAlignmentAcrossPages",
-] as const;
-
-export function getRemovedV1OptionsMessage(optionNames: string[]): string {
-  const options = optionNames.map((name) => `\`${name}\``).join(", ");
-  return [
-    `Unsupported LiteParse v1 option${optionNames.length === 1 ? "" : "s"}: ${options}.`,
-    "This package now uses LiteParse v2, which no longer exposes those options.",
-    "Alternative routes for agents: use JSON output for text item bounding boxes, use document_search to locate keywords with bounding boxes, use document_screenshot for visual layout checks, or narrow work with targetPages.",
-  ].join(" ");
-}
-
-export function getProvidedRemovedV1Options(rawParams: unknown): string[] {
-  if (!rawParams || typeof rawParams !== "object") {
-    return [];
-  }
-
-  return REMOVED_V1_OPTIONS.filter((optionName) => optionName in rawParams);
-}
-
 function normalizeOptionalString(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
   return trimmed ? trimmed : undefined;
@@ -43,22 +21,17 @@ function validateIntegerRange(name: string, value: number, minimum: number, maxi
   }
 }
 
-export function resolveOcrLanguage(
+function resolveOcrLanguage(
   params: Pick<DocumentParseParams, "ocrLanguage" | "ocrLanguages">,
   ocrServerUrl: string | undefined,
   warnings: string[],
 ): LiteParseToolConfig["ocrLanguage"] | undefined {
   const singleOcrLanguage = normalizeOptionalString(params.ocrLanguage);
-  const ocrLanguages = (params.ocrLanguages ?? [])
-    .map((language) => language.trim())
-    .filter(Boolean);
+  const { ocrLanguages } = params;
+  if (ocrLanguages === undefined) return singleOcrLanguage;
 
-  if (singleOcrLanguage && ocrLanguages.length > 0) {
+  if (singleOcrLanguage) {
     warnings.push("Both ocrLanguage and ocrLanguages were provided. Using ocrLanguages.");
-  }
-
-  if (ocrLanguages.length === 0) {
-    return singleOcrLanguage;
   }
 
   if (ocrServerUrl) {
@@ -68,10 +41,10 @@ export function resolveOcrLanguage(
       );
     }
 
-    return ocrLanguages[0];
+    return ocrLanguages[0].trim();
   }
 
-  return ocrLanguages.join("+");
+  return ocrLanguages.map((language) => language.trim()).join("+");
 }
 
 export function buildLiteParseConfig(
@@ -85,7 +58,7 @@ export function buildLiteParseConfig(
     | "ocrServerUrl"
     | "numWorkers"
     | "maxPages"
-    | "targetPages"
+    | "pages"
     | "dpi"
     | "preserveSmallText"
     | "password"
@@ -93,7 +66,8 @@ export function buildLiteParseConfig(
   >,
   warnings: string[],
 ): LiteParseToolConfig {
-  const ocrServerUrl = normalizeOptionalString(params.ocrServerUrl);
+  const ocrEnabled = params.ocr !== "off";
+  const ocrServerUrl = ocrEnabled ? normalizeOptionalString(params.ocrServerUrl) : undefined;
   const ocrLanguage = resolveOcrLanguage(params, ocrServerUrl, warnings);
   const numWorkers = params.numWorkers ?? DEFAULT_NUM_WORKERS;
   const maxPages = params.maxPages ?? DEFAULT_MAX_PAGES;
@@ -104,13 +78,11 @@ export function buildLiteParseConfig(
   validateIntegerRange("dpi", dpi, MIN_DPI, MAX_DPI);
 
   const normalizedTargetPages =
-    params.targetPages === undefined
-      ? undefined
-      : parsePageSelection(params.targetPages, maxPages).join(",");
+    params.pages === undefined ? undefined : parsePageSelection(params.pages, maxPages).join(",");
 
   return {
     outputFormat: params.format ?? "text",
-    ocrEnabled: (params.ocr ?? "auto") !== "off",
+    ocrEnabled,
     ocrEngine: params.ocrEngine ?? "auto",
     ocrLanguage,
     ocrServerUrl,
@@ -119,7 +91,7 @@ export function buildLiteParseConfig(
     targetPages: normalizedTargetPages,
     dpi,
     preserveVerySmallText: params.preserveSmallText ?? false,
-    password: normalizeOptionalString(params.password),
+    password: params.password,
     tessdataPath: normalizeOptionalString(params.tessdataPath),
     quiet: true,
   };
@@ -133,7 +105,7 @@ export function buildDocumentParsePlan(params: DocumentParseParams): DocumentPar
     parserConfig,
     screenshotSelection:
       params.screenshotPages !== undefined
-        ? resolveScreenshotSelection(params.screenshotPages)
+        ? resolveScreenshotSelection(params.screenshotPages, "screenshotPages")
         : undefined,
     warnings,
   };

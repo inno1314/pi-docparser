@@ -66,7 +66,7 @@ if (control.mode === "abnormal-grandchild") {
 }
 if (control.delay) await new Promise((resolve) => setTimeout(resolve, control.delay));
 if (control.mode === "abnormal" || control.mode === "abnormal-grandchild") {
-  process.stderr.write("fake worker crash\n");
+  process.stderr.write(control.stderr ?? "fake worker crash\n");
   process.exit(7);
 }
 
@@ -76,7 +76,9 @@ if (request.operation === "parse") {
   await writeFile(request.outputPath, output);
   result = {
     pageCount: 1,
+    pageNumbers: [1],
     totalPages: 1,
+    emptyPages: [],
     outputBytes: Buffer.byteLength(output),
     outputPath: request.outputPath,
     cached: false,
@@ -84,13 +86,13 @@ if (request.operation === "parse") {
 } else if (request.operation === "search") {
   result = {
     pageCount: 1,
+    pageNumbers: [1],
     totalPages: 1,
     queries: request.queries.map(() => ({ total: 0, pages: [] })),
     hits: [],
     pages: [],
     emptyPages: [],
     ocrPages: [],
-    truncatedByCount: false,
     cached: false,
   };
 } else {

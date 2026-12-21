@@ -4,7 +4,7 @@ import test from "node:test";
 import {
   boundedLevenshtein,
   compileSearchQuery,
-  fairShare,
+  roundRobinWindow,
   searchPages,
   type SearchItem,
   type SearchOptions,
@@ -29,9 +29,9 @@ function page(textItems: SearchItem[], pageNum = 1): SearchPage {
 function search(
   pages: SearchPage[],
   queries: string[],
-  options: Partial<SearchOptions> & { maxResults?: number } = {},
+  options: Partial<SearchOptions> & { window?: { offset: number; limit: number } } = {},
 ) {
-  return searchPages(pages, queries, { ...glob, maxResults: 50, ...options });
+  return searchPages(pages, queries, { ...glob, window: { offset: 0, limit: 50 }, ...options });
 }
 
 test("glob matches whole words with * and ? wildcards", () => {
@@ -180,11 +180,86 @@ test("substring matches inside words; glob does not", () => {
   );
 });
 
-test("regex runs on the original text and reports invalid patterns", () => {
-  const result = search([lines("годы 2025 и 1999, Ёж")], ["\\d{4}", "^годы"], { match: "regex" });
+test("exact matches literal punctuation, case, and Unicode without folding", () => {
+  const pages = [lines("AB-123 AB123 AB—123 ab-123 XAB-123Y C++ C a+b abc Ё й é ﬁ")];
+  const queries = ["AB-123", "C++", "a+b", "е", "и", "e", "fi"];
+  const options = { match: "exact", caseSensitive: true } as const;
+  const result = search(pages, queries, options);
+  assert.deepEqual(
+    result.queries.map(({ total }) => total),
+    [2, 1, 1, 0, 0, 0, 0],
+  );
+  assert.deepEqual(
+    result.hits.map(({ text }) => text),
+    ["AB-123", "C++", "a+b", "AB-123"],
+  );
+
+  const insensitive = search(pages, [...queries, "ё"], { ...options, caseSensitive: false });
+  assert.deepEqual(
+    insensitive.queries.map(({ total }) => total),
+    [3, 1, 1, 0, 0, 0, 0, 1],
+  );
+  assert.throws(() => compileSearchQuery(" \t", { ...glob, ...options }), /must not be blank/);
+});
+
+test("exact uses geometric separators but preserves raw text and page boundaries", () => {
+  const pages = [
+    page([
+      item("AB", 10, 10, 12),
+      item("-123", 22, 10, 24),
+      item("x  y\t", 55, 10, 30),
+      item("z\u00AD-", 10, 30, 18),
+      item("last", 10, 50, 24),
+    ]),
+    page([item("next", 10, 10, 24)], 2),
+  ];
+  const queries = [
+    "AB-123 x",
+    "  y\tz",
+    " y z",
+    "z\u00AD-\nlast",
+    "z-last",
+    "last\nnext",
+    "AB-123  ",
+  ];
+  const result = search(pages, queries, { match: "exact", caseSensitive: true });
+  assert.deepEqual(
+    result.queries.map(({ total }) => total),
+    [1, 1, 0, 1, 0, 0, 0],
+  );
+  assert.deepEqual(
+    result.hits.map(({ text }) => text),
+    ["AB-123 x", "  y\tz", "z\u00AD-\nlast"],
+  );
+  assert.equal(result.hits[1].after, "\u00AD-\nlast");
+  assert.deepEqual(result.hits[2].rects, [
+    { x: 10, y: 30, width: 18, height: 10 },
+    { x: 10, y: 50, width: 24, height: 10 },
+  ]);
+});
+
+test("exact counts non-overlapping occurrences and preserves combining marks", () => {
+  const result = search([lines("aaaaa e\u0301 é")], ["aa", "e", "é"], {
+    match: "exact",
+    caseSensitive: true,
+  });
+  assert.deepEqual(
+    result.queries.map(({ total }) => total),
+    [2, 1, 1],
+  );
+  assert.equal(result.hits[1].text, "e");
+  assert.equal(result.hits[1].after, "\u0301 é");
+});
+
+test("regex uses the reconstructed display and ignores blank matches", () => {
+  const result = search(
+    [lines("годы  2025 и 1999, Ёж пере-", "нос")],
+    ["\\d{4}", "^годы 2025", "перенос", "\\s+|(?=\\d)"],
+    { match: "regex" },
+  );
   assert.deepEqual(
     result.hits.map((hit) => hit.text),
-    ["годы", "2025", "1999"],
+    ["2025", "годы 2025", "перенос", "1999"],
   );
   assert.equal(search([lines("Ёж")], ["еж"], { match: "regex" }).queries[0].total, 0);
   assert.throws(
@@ -205,26 +280,151 @@ test("fuzzy is opt-in, labels hits, and never relaxes numbers or short words", (
   assert.throws(() => compileSearchQuery("x", { ...glob, match: "regex", fuzzy: true }), /glob/);
 });
 
-test("totals cover every match while maxResults is shared fairly between queries", () => {
-  const pages = [1, 2, 3, 4].map((pageNum) =>
-    page([item("alpha alpha alpha", 10, 10, 100)], pageNum),
+test("fuzzy ranges interleave with exact ranges without replacing overlaps", () => {
+  const result = search(
+    [lines("alphx alphx stop alphx alpha alpha stop alphx alphx")],
+    ["alpha alpha"],
+    { fuzzy: true },
   );
-  pages.push(page([item("beta", 10, 10, 30)], 5));
-  const result = search(pages, ["alpha", "beta"], { maxResults: 4 });
+  assert.deepEqual(
+    result.hits.map(({ text, fuzzy }) => [text, fuzzy]),
+    [
+      ["alphx alphx", true],
+      ["alpha alpha", undefined],
+      ["alphx alphx", true],
+    ],
+  );
+});
+
+test("a fuzzy overlap discarded for an exact match does not consume the next phrase", () => {
+  const result = search([lines("test test tast tast")], ["test test"], { fuzzy: true });
+  assert.deepEqual(
+    result.hits.map((hit) => hit.text),
+    ["test test", "tast tast"],
+  );
+});
+
+test("folded expansions cannot repeat a source span across pages of excerpts", () => {
+  const result = search([lines("ﬀ f")], ["f"], {
+    match: "substring",
+    window: { offset: 1, limit: 1 },
+  });
+  assert.equal(result.queries[0].total, 2);
+  assert.equal(result.hits[0].text, "f");
+});
+
+test("excerpt boundaries keep Unicode code points intact", () => {
+  const pair = String.fromCodePoint(0x10400);
+  const text = "a".repeat(199) + pair;
+  const left = "b".repeat(79);
+  const right = "c".repeat(79);
+  const [hit] = search([lines(pair + left + text + right + pair)], [text], {
+    match: "exact",
+    caseSensitive: true,
+  }).hits;
+  assert.equal(hit.before, "…" + left);
+  assert.equal(hit.text, "a".repeat(199) + "…");
+  assert.equal(hit.after, right + "…");
+});
+
+test("summary and all hit windows count every query on every page", () => {
+  const pages = [
+    page([item("alpha alpha", 10, 10, 100)], 4),
+    page([item("beta", 10, 10, 30, { confidence: 0.9 })], 5),
+    lines("alpha gamma"),
+    page([item("gamma gamma", 10, 10, 80)], 2),
+    page([], 3),
+  ];
+  const queries = ["alpha", "beta", "gamma", "alpha"];
+  const summary = searchPages(pages, queries, glob);
+  assert.deepEqual(summary, {
+    queries: [
+      { total: 3, pages: [1, 4] },
+      { total: 1, pages: [5] },
+      { total: 3, pages: [1, 2] },
+      { total: 3, pages: [1, 4] },
+    ],
+    hits: [],
+    pages: [],
+    emptyPages: [3],
+    ocrPages: [5],
+  });
+
+  const full = search(pages, queries);
+  assert.deepEqual(
+    full.hits.map(({ query, pageNum }) => [query, pageNum]),
+    [
+      [0, 1],
+      [1, 5],
+      [2, 1],
+      [3, 1],
+      [0, 4],
+      [2, 2],
+      [3, 4],
+      [0, 4],
+      [2, 2],
+      [3, 4],
+    ],
+  );
+  assert.ok(full.hits[4].x < full.hits[7].x);
+  assert.ok(full.hits[5].x < full.hits[8].x);
+
+  const continued: typeof full.hits = [];
+  for (const [offset, limit] of [
+    [0, 2],
+    [2, 1],
+    [3, 5],
+    [8, 2],
+    [10, 2],
+    [11, 2],
+  ]) {
+    const result = search(pages, queries, { window: { offset, limit } });
+    assert.deepEqual(result.queries, summary.queries);
+    assert.deepEqual(result.hits, full.hits.slice(offset, offset + limit));
+    continued.push(...result.hits);
+  }
+  assert.deepEqual(continued, full.hits);
+});
+
+test("round-robin windows cross partial rounds and exhausted groups", () => {
+  const counts = [3, 1, 0, 2];
+  assert.deepEqual(roundRobinWindow(counts, 0, 2), { skipped: [0, 0, 0, 0], order: [0, 1] });
+  assert.deepEqual(roundRobinWindow(counts, 2, 2), { skipped: [1, 1, 0, 0], order: [3, 0] });
+  assert.deepEqual(roundRobinWindow(counts, 4, 2), { skipped: [2, 1, 0, 1], order: [3, 0] });
+  assert.deepEqual(roundRobinWindow(counts, 6, 2), { skipped: counts, order: [] });
+  assert.deepEqual(roundRobinWindow(counts, 20, 2), { skipped: counts, order: [] });
+  assert.deepEqual(roundRobinWindow(counts, 1, 0), { skipped: [1, 0, 0, 0], order: [] });
+  assert.deepEqual(roundRobinWindow([0, 0], 5, 2), { skipped: [0, 0], order: [] });
+  assert.deepEqual(roundRobinWindow([], 5, 2), { skipped: [], order: [] });
+
+  const deep = 1_000_000_000_000;
+  assert.deepEqual(roundRobinWindow([deep + 3, 1, deep + 2], 2 * deep + 2, 4), {
+    skipped: [deep + 1, 1, deep],
+    order: [2, 0, 2, 0],
+  });
+});
+
+test("a deep document window selects only the remaining hit pages", () => {
+  const pages = [lines("alpha ".repeat(1_000)), page([item("beta alpha beta", 10, 10, 90)], 2)];
+  const result = search(pages, ["alpha", "beta"], { window: { offset: 1_002, limit: 2 } });
   assert.deepEqual(result.queries, [
-    { total: 12, pages: [1, 2, 3, 4] },
-    { total: 1, pages: [5] },
+    { total: 1_001, pages: [1, 2] },
+    { total: 2, pages: [2] },
   ]);
-  assert.equal(result.hits.length, 4);
-  assert.equal(result.hits.filter((hit) => hit.query === 1).length, 1);
-  assert.equal(result.truncatedByCount, true);
-  assert.deepEqual(fairShare([10, 1, 0, 3], 7), [3, 1, 0, 3]);
+  assert.deepEqual(
+    result.hits.map(({ query, pageNum }) => [query, pageNum]),
+    [[0, 2]],
+  );
+  assert.deepEqual(result.pages, [{ pageNum: 2, width: 600, height: 800 }]);
 });
 
 test("pages without text are reported and page sizes are returned for hit pages", () => {
-  const result = search([page([], 1), page([item("  ", 0, 0, 1)], 2), lines("ключ")], ["ключ"]);
+  const result = search(
+    [page([], 1), page([item("  ", 0, 0, 1)], 2), page([item("ключ", 10, 10, 24)], 3)],
+    ["ключ"],
+  );
   assert.deepEqual(result.emptyPages, [1, 2]);
-  assert.deepEqual(result.pages, [{ pageNum: 1, width: 600, height: 800 }]);
+  assert.deepEqual(result.pages, [{ pageNum: 3, width: 600, height: 800 }]);
 });
 
 test("hits carry bounded context and match text", () => {

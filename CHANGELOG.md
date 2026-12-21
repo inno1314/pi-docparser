@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows semantic versioning.
 
+## [6.0.0] - Unreleased
+
+### Breaking changes
+
+- Use `pages` instead of `targetPages` for parsing and searching. `screenshotPages` still selects optional PNGs independently.
+- Replace `maxResults` with `limit` for excerpts. Hits now rotate across files and queries in stable rounds. Use `nextOffset` instead of `truncatedByCount` in structured results.
+- Blank search paths no longer select the current folder. Use `.` explicitly. A folder where all documents failed is an error, not a negative search result.
+
+### Added
+
+- `document_search` supports `output: "summary"` for counts and pages without excerpts, and `output: "hits"` with `offset` for continuation.
+- `match: "exact"` finds literal text, including punctuation, with case sensitivity on by default.
+- All three tools report coverage separately from preview or excerpt limits. Screenshot results identify which saved pages appear inline.
+
 ## [5.1.0] - 2026-12-07
 
 ### Added

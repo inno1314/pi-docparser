@@ -13,7 +13,7 @@ This package registers three tools:
 | Tool                  | Purpose                                                                                                                  |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `document_parse`      | Parse a local document to `text` or stable `json`, save the full result to a temp file, and optionally save screenshots. |
-| `document_search`     | Find keywords, globs, or regexes in a local document and return every match with page, bounding box, and context.        |
+| `document_search`     | Find text in a file or folder. Get counts and pages alone, or a window of excerpts with positions.                       |
 | `document_screenshot` | Render up to four document pages as PNGs, return bounded image blocks, and save every PNG to a temp folder.              |
 
 Use `document_parse` for extraction, `document_search` for citations/source locations, and `document_screenshot` when visual layout, charts, signatures, dense tables, or page appearance matter.
@@ -41,7 +41,16 @@ Office files, including PPTX presentations, are accepted directly. The worker co
 
 The Node floor, safer defaults and hard limits, removal of all-page screenshot behavior, bounded result details, and stable projected JSON are 4.0.0 breaking changes.
 
-5.0.0 replaces `document_search`'s single `phrase` with `queries` and `match` modes; see the changelog.
+### Migrating to 6.0
+
+| Earlier calls                             | 6.0                                             |
+| ----------------------------------------- | ----------------------------------------------- |
+| `targetPages: "2,100"` on parse or search | `pages: "2,100"` on any of the three tools      |
+| `maxResults: 5`                           | `output: "hits", limit: 5`                      |
+| Requesting one excerpt only to see counts | `output: "summary"` without `limit` or `offset` |
+| Escaping a part number for regex          | `match: "exact"` for a literal substring        |
+
+Old parameter names are rejected. `screenshotPages` on `document_parse` still selects additional PNGs independently. The saved JSON format is unchanged. Tool `details` now carry `contractVersion: 6` and `coverage`. Search consumers should use `nextOffset` rather than `truncatedByCount` and sort returned excerpts by `ordinal` across documents. Screenshot `inlineIndex` identifies the one-based image block or is `null` for saved-only PNGs.
 
 ## Installation
 
@@ -78,7 +87,7 @@ These are representative tool calls Pi may make internally. Prefer small page ra
 ```text
 document_parse({
   path: "./docs/contract.pdf",
-  targetPages: "1-10"
+  pages: "1-10"
 })
 ```
 
@@ -90,40 +99,69 @@ Useful for summarizing, quoting, reviewing, or answering questions where layout 
 document_parse({
   path: "./reports/financial-report.pdf",
   format: "json",
-  targetPages: "1-3"
+  pages: "1-3"
 })
 ```
 
 Useful when an agent needs page structure, text coordinates, or bounding boxes.
 
-### Find keywords and get source locations
+### Find documents and matching pages
+
+```text
+document_search({
+  path: "./lectures",
+  queries: ["квант*", "протокол BB84", "секретн* ключ*"],
+  output: "summary",
+  maxPages: 300
+})
+```
+
+The summary counts all matches on searchable pages, per query and document. It lists matching page ranges, skipped files and coverage gaps without sending excerpts or coordinates. A page list is not a histogram. Each query counts independently, so two queries can match the same text.
+
+A directory search includes subfolders, skips hidden entries, Office lock files and symbolic links, and accepts at most 100 supported documents and 10,000 directory entries. Use `.` explicitly for the current folder. A file that fails is reported separately from files with no matches. If all files fail, the call fails.
+
+### Get excerpts and positions
 
 ```text
 document_search({
   path: "./lectures/quantum-cryptography.pdf",
-  queries: ["квант*", "протокол BB84", "секретн* ключ*"],
-  targetPages: "1-50",
-  maxResults: 50
+  queries: ["протокол BB84"],
+  pages: "32-48",
+  limit: 5
 })
 ```
 
-All queries are searched in one pass. The result lists, per query, the total match count and every page with a match, then detailed hits grouped by page: the matched text with surrounding context, a bounding box in PDF points (origin at the page's top-left corner), one box per line for matches that wrap, and whether the text came from the native text layer or OCR.
+`output: "hits"` (default) includes the same counts and page lists plus excerpts. In OMP, repeat `--queries` for each phrase:
 
-`path` may also name a folder. Every supported document in it and its subfolders is searched (at most 100 documents; hidden files, Office lock files, and symbolic links are skipped), each in its own isolated worker job. The result adds per-document match counts and pages, lists documents without matches, notes pages without text or a reached `maxPages` per document, and reports documents that could not be searched instead of failing the whole call. `maxResults` is then shared across documents and queries. The first search of a folder parses and OCRs every document; the page cache makes later searches fast.
+```sh
+document_search ./lectures --queries 'квант*' --queries 'протокол BB84' --output summary
+document_search ./lectures/quantum-cryptography.pdf --pages 32-48 --queries 'протокол BB84' --limit 5
+```
 
-Matching modes (`match`):
+- `limit` caps excerpts across **all** files and queries together. It does not stop searching or counting. `offset` skips that many excerpts, starting at 0. Both options are invalid for `summary`.
+- Results take one match per file/query pair each round, in sorted path order then query order. Each pair follows page and text order. This is not a relevance ranking.
+- To continue, pass the printed `offset` with the same documents, queries in the same order, matching options and page settings. Changing `limit` is fine. Excerpts stop at a whole record within 48 KiB, so use the reported offset rather than adding the requested limit. No `Next` means no more excerpts. If files or coverage change, start over. A later folder window can require a second pass over the contributing files.
+- `⟦…⟧` marks the match. Positions are `(x,y,width,height)` in PDF points from the top left. `~` marks an estimate, for example part of an OCR line. `ocr` indicates recognized text and `fuzzy` an approximate spelling.
+- Text lists show at most 60 ranges per page list and 30 unmatched file names. An explicit note identifies omissions. Narrow `pages` or `path` for more detail. Structured results keep the lists and set `listsTruncated`.
 
-- `glob` (default): whole words. `*` matches any letters inside a word (`квант*` finds `квантовый`, `квантовой`), `?` matches one letter, and a standalone `*` matches any one word. Punctuation between words is ignored.
-- `substring`: literal text anywhere, including inside words and symbols such as `fodhelper.exe`.
-- `regex`: a JavaScript regular expression with the `u` and `m` flags, run on the original text. `\b` is ASCII-only; use `(?<!\p{L})` for word boundaries in other scripts.
+### Choose how to match
 
-`glob` and `substring` ignore case (unless `caseSensitive: true`), accents, and the difference between `ё` and `е`, while keeping `й` distinct from `и`. They also normalize ligatures, dashes, and quotes, and match across line breaks, hyphenated word breaks (`устанавлива-` / `ется`), and letter-spaced glyphs. `fuzzy: true` (glob only) also accepts small spelling differences in wildcard-free words of four or more letters, such as OCR misreadings; numbers are never matched fuzzily, and fuzzy hits are labeled.
+| `match`          | Use for                                              | Behavior                                                                                                                                                                                                 |
+| ---------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `glob` (default) | Words and phrases, e.g. `квант*`, `протокол * ключ*` | Whole words. `*` and `?` match zero or more and one letter or digit respectively. A separate `*` matches one word in a phrase. Punctuation between words is ignored.                                     |
+| `substring`      | Normalized fragments inside words                    | Treats a hyphen in the query as optional. `AB-123` can also find `AB123`.                                                                                                                                |
+| `exact`          | Literal text such as `C++`, `a+b` or `AB-123`        | Case-sensitive by default. Keeps punctuation, accents, internal whitespace and line-break hyphens. `AB-123` also matches inside `XAB-123Y`, not `AB123`.                                                 |
+| `regex`          | JavaScript patterns without enclosing slashes        | Runs on reconstructed lines with `gmu` and, by default, `i`. Whitespace and line-break hyphenation have already been processed. `\\b` is ASCII-only; use Unicode letter or digit classes for boundaries. |
 
-Native text yields exact word boxes. OCR text arrives as whole lines, so a match inside an OCR line gets an estimated box, marked `~`. Pages that have no extractable text are listed separately, because matches on them cannot be found: either OCR was off or it recognized nothing.
+Search works on extracted text or OCR, one physical page at a time. Even `exact` uses the reading order and geometric separators between text items, not the original PDF bytes. `caseSensitive` defaults to false except in `exact` and only changes case matching. `glob` and `substring` also normalize accents, `ё/е` (but not `й/и`), ligatures, dashes, quotes and line-break hyphenation. `fuzzy: true` is for `glob` only. It tolerates small spelling errors in wildcard-free words of at least four letters, never numbers.
 
-`maxResults` caps detailed hits, shared fairly between queries so a frequent keyword cannot crowd out rare ones. Match totals and page lists always cover every match on the searched pages.
+### Check coverage before claiming absence
 
-Parsed page text, including OCR output, is cached and shared by `document_parse` and `document_search`, so repeated work on an unchanged document skips parsing, Office conversion, and OCR: parsing a scan and then searching it OCRs it once. The cache lives in a private per-user directory (`$TMPDIR/pi-docparser-cache-<uid>`, mode `0700`; override with `PI_DOCPARSER_CACHE_DIR`). Its keys combine file identity (path, size, inode, and modification time) with the OCR and page settings. Entries expire after seven days, the cache keeps at most 256 MiB, and the least recently used entries are evicted first. Password-protected documents are never cached. Deleting the directory is always safe.
+`complete` means the requested pages were available, not that OCR is infallible. For example, a complete search of `pages: "32-48"` says nothing about page 49. Without `pages`, the first 100 pages of each file are processed by default. A reached page limit with further or unknown pages, missing page numbers, textless pages or skipped files can make coverage `partial`. `unavailable` means there was nothing to check. Follow the reported gaps, turn on OCR if disabled or inspect the affected pages visually. A limited excerpt list or shortened parse preview does not change coverage.
+
+### Page cache
+
+Parse and search share cached page text, including OCR. With the same file, page selection, page budget and OCR settings, a cache hit skips conversion, parsing and OCR. Changing a query, `output`, `offset` or `limit` does not invalidate the cache. A new selection can require parsing again. The cache lives in a private per-user directory (`$TMPDIR/pi-docparser-cache-<uid>`, mode `0700`; override with `PI_DOCPARSER_CACHE_DIR`). On writes, cleanup removes entries unused for seven days and evicts least recently used entries above 256 MiB. Reads refresh the timestamp. Documents opened with a password are never cached. You can delete the cache directory at any time.
 
 ### Render pages for visual inspection
 
@@ -142,7 +180,7 @@ Omitting `pages` renders page 1. A call may name at most four explicit pages; `a
 ```text
 document_parse({
   path: "./reports/financial-report.pdf",
-  targetPages: "1-4",
+  pages: "1-4",
   screenshotPages: "2,4"
 })
 ```
@@ -154,7 +192,7 @@ The parse result and screenshots are separate artifacts. If optional screenshot 
 ```text
 document_parse({
   path: "./docs/protected.pdf",
-  targetPages: "1-5",
+  pages: "1-5",
   password: "user-provided-password"
 })
 ```
@@ -164,7 +202,7 @@ document_parse({
 ```text
 document_parse({
   path: "./scans/report.pdf",
-  targetPages: "1-5",
+  pages: "1-5",
   ocr: "auto",
   ocrEngine: "tesseract",
   ocrLanguage: "eng",
@@ -211,27 +249,28 @@ Removed LiteParse v1 options are not supported:
 - `preciseBoundingBox`
 - `preserveLayoutAlignmentAcrossPages`
 
-Use JSON `textItems`, `document_search`, `document_screenshot`, or a narrower `targetPages` selection instead.
+Use JSON `textItems`, `document_search`, `document_screenshot`, or a narrower `pages` selection instead.
 
 ## Defaults and limits
 
 Requests are rejected rather than silently clamped.
 
-| Behavior                           | Default                                      | Limit                                                             |
-| ---------------------------------- | -------------------------------------------- | ----------------------------------------------------------------- |
-| Pages parsed/searched (`maxPages`) | 100                                          | 1–1000                                                            |
-| OCR workers (`numWorkers`)         | `min(4, max(1, availableParallelism() - 1))` | 1–8                                                               |
-| OCR/rendering DPI (`dpi`)          | 150                                          | 72–300                                                            |
-| Search hits (`maxResults`)         | 50                                           | 1–200                                                             |
-| Search queries (`queries`)         | —                                            | 1–20 per call; each nonblank, 1 KiB UTF-8                         |
-| Documents per folder search        | —                                            | 100; at most 10,000 folder entries scanned                        |
-| Page-selection input               | —                                            | 16 KiB UTF-8, 1000 tokens, 1000 pages of pre-dedup expansion work |
-| Page number                        | —                                            | 1–4,294,967,295                                                   |
-| Screenshot selection               | page 1 for `document_screenshot`             | at most 4 explicit pages; no `all` or `*`                         |
+| Behavior                                   | Default                                      | Limit                                                             |
+| ------------------------------------------ | -------------------------------------------- | ----------------------------------------------------------------- |
+| Pages parsed/searched (`maxPages`)         | 100                                          | 1–1000                                                            |
+| OCR workers (`numWorkers`)                 | `min(4, max(1, availableParallelism() - 1))` | 1–8                                                               |
+| OCR/rendering DPI (`dpi`)                  | 150                                          | 72–300                                                            |
+| Excerpts per response (`limit`, hits only) | 50                                           | 1–200                                                             |
+| Excerpts to skip (`offset`, hits only)     | 0                                            | Non-negative safe integer                                         |
+| Search queries (`queries`)                 | —                                            | 1–20 per call; each nonblank, 1 KiB UTF-8                         |
+| Documents per folder search                | —                                            | 100; at most 10,000 folder entries scanned                        |
+| Page-selection input                       | —                                            | 16 KiB UTF-8, 1000 tokens, 1000 pages of pre-dedup expansion work |
+| Page number                                | —                                            | 1–4,294,967,295                                                   |
+| Screenshot selection                       | page 1 for `document_screenshot`             | at most 4 explicit pages; no `all` or `*`                         |
 
-`maxPages` counts pages actually parsed or explicitly selected, not the highest sparse page number. For example, `targetPages: "2,100"` selects two pages. `document_parse.screenshotPages` is optional and creates no screenshots when omitted; when supplied, it follows the same explicit four-page limit.
+`maxPages` counts pages actually parsed or explicitly selected, not the highest sparse page number. For example, `pages: "2,100"` selects two pages. `document_parse.screenshotPages` is optional and creates no screenshots when omitted; when supplied, it follows the same explicit four-page limit.
 
-Parse and search results report the document's total page count next to the pages processed (`Pages searched: 100 of 607`), so a reached `maxPages` limit is explicit. The total is counted by probing single pages without OCR, which takes milliseconds.
+Parse and search report coverage and the known page count (for example `Coverage: partial | 100/607 pages | maxPages=100`). If the total cannot be determined, an exhausted `maxPages` budget still produces a warning.
 
 Safety budgets:
 
@@ -279,15 +318,15 @@ LiteParse 2.10.1 handles image conversion natively, with no external image-conve
 
 - Writes bounded plain text or the stable projected JSON contract to a temp file.
 - Returns a bounded preview and the full output path.
-- Supports `targetPages`, OCR options, `password`, `tessdataPath`, and optional explicit `screenshotPages`.
+- Supports `pages`, OCR options, `password`, `tessdataPath`, and optional explicit `screenshotPages`.
 - Defaults `maxPages` to 100.
 - Enforces a hard `maxPages` maximum of 1000.
 
 ### `document_search`
 
 - Parses and searches inside the isolated native worker.
-- Returns projected hits with `pageNum`, `text`, `x`, `y`, `width`, `height`, and optional confidence/font data.
-- Reports count or response-byte truncation explicitly.
+- Returns counts and matching pages. Optional excerpts include text, page, position, source and available OCR confidence.
+- Reports how to continue when more excerpts are available.
 - Use before screenshotting when searching for known text.
 
 ### `document_screenshot`
@@ -354,6 +393,10 @@ Examples:
 - Successful artifacts remain in temporary directories until OS cleanup; copy files that must persist.
 - A worker may still exhaust its own memory, but child-process isolation prevents that failure from terminating Pi.
 - Native LiteParse npm packages are platform-specific; unsupported platforms need upstream LiteParse support.
+
+## Local benchmarks
+
+Run `bun run bench` from a development checkout after installing the locked dependencies. To compare two versions, pass `--compare PATH` pointing to another trusted checkout. See the [benchmark guide](./benchmarks/README.md) for fixtures, platform requirements, scoring and reproducible comparisons. The corpus, reports and tokenizer are not shipped with the plugin.
 
 ## Third-party dependency: LiteParse
 

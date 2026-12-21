@@ -92,7 +92,10 @@ test("page selection rejects malformed complete tokens", () => {
 test("caller page-count limits apply to deduplicated sparse selections", () => {
   assert.deepEqual(parsePageSelection(`1,${MAX_PAGE_NUMBER}`, 2), [1, MAX_PAGE_NUMBER]);
   assert.deepEqual(parsePageSelection("1,1,2,2", 2), [1, 2]);
-  assert.throws(() => parsePageSelection("1,100,1000", 2), /more than 2 selected pages/);
+  assert.throws(
+    () => parsePageSelection("1,100,1000", 2),
+    /pages selects 3 pages but maxPages is 2/,
+  );
   assert.throws(() => parsePageSelection("1", 0), /Page count limit/);
   assert.throws(
     () => parsePageSelection("1", MAX_PAGE_SELECTION_EXPANSION + 1),
@@ -116,8 +119,8 @@ test("search queries enforce count, nonblank, UTF-8 byte limits, and compile bef
   );
   assert.throws(() => validateSearchQueries(["*"], glob), /letter or digit/);
   assert.throws(
-    () => validateSearchQueries(["[a-"], { ...glob, match: "regex" }),
-    /Invalid regular expression/,
+    () => validateSearchQueries(["a+", "[a-"], { ...glob, match: "regex" }),
+    /Invalid regex in query #2.*match="exact".*Unterminated character class/,
   );
   assert.throws(
     () => validateSearchQueries(["x"], { ...glob, match: "substring", fuzzy: true }),
@@ -138,6 +141,44 @@ test("folder search targets reject empty and oversized folders", async (t) => {
   );
 });
 
+test("search paths can be reused directly as document paths from the working directory", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "input-search-paths-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const nested = join("docs", "nested");
+  const document = join(nested, "check\u202Flist.pdf");
+  await mkdir(join(cwd, nested), { recursive: true });
+  await writeFile(join(cwd, document), "%PDF-1.4\n");
+  await writeFile(join(cwd, nested, "check list.pdf"), "%PDF-1.4\n");
+  await writeFile(join(cwd, "@invoice.pdf"), "%PDF-1.4\n");
+
+  const folder = await resolveSearchTarget(" @docs ", cwd);
+  assert.equal(folder.sourcePath, "docs");
+  assert.deepEqual(
+    folder.documents.map((entry) => entry.sourcePath),
+    [join(nested, "check list.pdf"), document],
+  );
+  for (const entry of folder.documents) {
+    assert.equal(
+      (await resolveDocumentTarget(entry.sourcePath, cwd)).resolvedPath,
+      entry.resolvedPath,
+    );
+  }
+
+  const single = await resolveSearchTarget("@./@invoice.pdf", cwd);
+  assert.equal(single.documents[0]?.sourcePath, join(cwd, "@invoice.pdf"));
+  assert.equal(
+    (await resolveDocumentTarget(single.documents[0].sourcePath, cwd)).resolvedPath,
+    single.resolvedPath,
+  );
+});
+
+test("blank normalized paths do not select the working directory", async () => {
+  for (const input of ["", " \t\u00a0 ", "@", " @ \u202f "]) {
+    await assert.rejects(resolveDocumentTarget(input, "."), /path must not be blank/);
+    await assert.rejects(resolveSearchTarget(input, "."), /path must not be blank/);
+  }
+});
+
 test("screenshots default to page 1 and allow at most four explicit pages", () => {
   assert.deepEqual(resolveScreenshotSelection(), {
     pageNumbers: [1],
@@ -153,19 +194,22 @@ test("screenshots default to page 1 and allow at most four explicit pages", () =
   });
   assert.throws(
     () => resolveScreenshotSelection(`1-${MAX_SCREENSHOT_PAGES + 1}`),
-    /more than 4 selected pages/,
+    /Screenshots require 1-4 explicit pages.*Split larger selections/,
   );
 });
 
 test("screenshot selections reject blank and unbounded aliases with bounded-call guidance", () => {
-  assert.throws(() => resolveScreenshotSelection(" "), /must not be empty/);
-  for (const selection of ["all", "ALL", "*"]) {
+  for (const selection of [" ", "all", "ALL", "*"]) {
     assert.throws(
       () => resolveScreenshotSelection(selection),
-      /bounded repeated calls instead/,
+      /Screenshots require 1-4 explicit pages/,
       selection,
     );
   }
+  assert.throws(
+    () => resolveScreenshotSelection(`${" ".repeat(MAX_PAGE_SELECTION_BYTES)}1`),
+    /byte UTF-8 limit/,
+  );
 });
 
 test("document targets require regular files and allow symlinks to files", async (t) => {

@@ -368,4 +368,20 @@ test("oversized requests reject before spawning and passwords are not process ar
     ...job(directory, secretInput, "secret"),
     config: { ...config, password: secret },
   });
+  const password = "line\nbreak";
+  const crash = await fixture(directory, "private-crash", {
+    mode: "abnormal",
+    stderr: JSON.stringify(password),
+  });
+  await assert.rejects(
+    executor.execute({
+      ...job(directory, crash, "private-crash"),
+      config: { ...config, password },
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof NativeCrashError);
+      assert.doesNotMatch(error.message, /line|break/);
+      return true;
+    },
+  );
 });

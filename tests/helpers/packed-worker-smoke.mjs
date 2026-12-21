@@ -72,6 +72,8 @@ protocol.validateWorkerResponse(response, request);
 assert.equal(response.ok, true);
 assert.equal(response.result.outputPath, outputPath);
 assert.equal(response.result.pageCount, 1);
+assert.deepEqual(response.result.pageNumbers, [1]);
+assert.deepEqual(response.result.emptyPages, []);
 
 const parsed = JSON.parse(await readFile(outputPath, "utf8"));
 assert.equal(parsed.text, "Hello Pi");

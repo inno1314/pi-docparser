@@ -3,7 +3,6 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 interface PackageMetadata {
-  version: string;
   dependencies: Record<string, string>;
   devDependencies: Record<string, string>;
   peerDependencies: Record<string, string>;
@@ -15,7 +14,6 @@ const packageMetadata = JSON.parse(
 ) as PackageMetadata;
 
 test("package metadata pins the supported runtime and dependency baseline", () => {
-  assert.equal(packageMetadata.version, "5.1.0");
   assert.equal(packageMetadata.dependencies["@llamaindex/liteparse"], "2.10.1");
   assert.equal(packageMetadata.devDependencies["@earendil-works/pi-ai"], "0.83.0");
   assert.equal(packageMetadata.devDependencies["@earendil-works/pi-coding-agent"], "0.83.0");

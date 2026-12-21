@@ -33,9 +33,12 @@ import {
   buildDocumentParsePlan,
   buildLiteParseConfig,
 } from "../extensions/docparser/liteparse-config.ts";
-import { DocumentParseSchema } from "../extensions/docparser/schema.ts";
-import { DocumentScreenshotSchema } from "../extensions/docparser/screenshot-tool.ts";
-import { DocumentSearchSchema } from "../extensions/docparser/search-tool.ts";
+import {
+  DocumentParseSchema,
+  DocumentScreenshotSchema,
+  DocumentSearchSchema,
+  validateToolParams,
+} from "../extensions/docparser/schema.ts";
 import type { LiteParseToolConfig } from "../extensions/docparser/types.ts";
 
 function schemaProperty(
@@ -134,23 +137,49 @@ test("parser config accepts exact resource boundaries and rejects values beyond 
   }
 });
 
-test("target pages normalize against the effective selected-page budget", () => {
-  const sparse = buildLiteParseConfig(
-    { maxPages: 3, targetPages: `${MAX_PAGE_NUMBER}, 1, 1, 25` },
-    [],
-  );
+test("public pages normalize to LiteParse targetPages against the selected-page budget", () => {
+  const sparse = buildLiteParseConfig({ maxPages: 3, pages: `${MAX_PAGE_NUMBER}, 1, 1, 25` }, []);
   assert.equal(sparse.maxPages, 3);
   assert.equal(sparse.targetPages, `1,25,${MAX_PAGE_NUMBER}`);
 });
 
-test("target-page budget and malformed target pages reject instead of clamping", () => {
+test("pages exceeding budget and malformed pages reject instead of clamping", () => {
   assert.throws(
-    () => buildLiteParseConfig({ maxPages: 2, targetPages: "1,100,1000" }, []),
-    /more than 2 selected pages/,
+    () => buildLiteParseConfig({ maxPages: 2, pages: "1,100,1000" }, []),
+    /pages selects 3 pages but maxPages is 2/,
   );
-  assert.throws(() => buildLiteParseConfig({ targetPages: " " }, []), /empty token/);
-  assert.throws(() => buildLiteParseConfig({ targetPages: "1x" }, []), /Invalid/);
-  assert.throws(() => buildLiteParseConfig({ targetPages: "3-1" }, []), /ascending/);
+  assert.throws(() => buildLiteParseConfig({ pages: " " }, []), /empty token/);
+  assert.throws(() => buildLiteParseConfig({ pages: "1x" }, []), /Invalid/);
+  assert.throws(() => buildLiteParseConfig({ pages: "3-1" }, []), /ascending/);
+});
+
+test("OCR language overrides warn and HTTP OCR uses only the first code", () => {
+  const warnings: string[] = [];
+  const config = buildLiteParseConfig(
+    {
+      ocrLanguage: "eng",
+      ocrLanguages: [" rus ", "deu"],
+      ocrServerUrl: " https://ocr.example ",
+    },
+    warnings,
+  );
+  assert.equal(config.ocrLanguage, "rus");
+  assert.equal(config.ocrServerUrl, "https://ocr.example");
+  assert.match(warnings[0], /Both ocrLanguage and ocrLanguages/);
+  assert.match(warnings[1], /only the first language code/);
+  assert.equal(buildLiteParseConfig({ ocrLanguages: [" rus ", "deu"] }, []).ocrLanguage, "rus+deu");
+});
+
+test("OCR off does not pass the HTTP server and passwords are preserved verbatim", () => {
+  const password = " \tsecret \n";
+  const config = buildLiteParseConfig(
+    { ocr: "off", ocrServerUrl: "https://ocr.example", password },
+    [],
+  );
+  assert.equal(config.ocrEnabled, false);
+  assert.equal(config.ocrServerUrl, undefined);
+  assert.equal(config.password, password);
+  assert.equal(buildLiteParseConfig({ password: "" }, []).password, "");
 });
 
 test("parse screenshot planning is optional but bounded when requested", () => {
@@ -164,11 +193,11 @@ test("parse screenshot planning is optional but bounded when requested", () => {
   );
   assert.throws(
     () => buildDocumentParsePlan({ path: "sample.pdf", screenshotPages: "all" }),
-    /bounded repeated calls/,
+    /Screenshots require 1-4 explicit pages/,
   );
   assert.throws(
     () => buildDocumentParsePlan({ path: "sample.pdf", screenshotPages: "1-5" }),
-    /more than 4 selected pages/,
+    /Split larger selections/,
   );
 });
 
@@ -176,10 +205,7 @@ test("parse, search, and screenshot TypeBox schemas expose every resource maximu
   assertRange(DocumentParseSchema, "numWorkers", 1, MAX_NUM_WORKERS);
   assertRange(DocumentParseSchema, "maxPages", 1, MAX_PAGES);
   assertRange(DocumentParseSchema, "dpi", MIN_DPI, MAX_DPI);
-  assert.equal(
-    schemaProperty(DocumentParseSchema, "targetPages").maxLength,
-    MAX_PAGE_SELECTION_BYTES,
-  );
+  assert.equal(schemaProperty(DocumentParseSchema, "pages").maxLength, MAX_PAGE_SELECTION_BYTES);
   assert.equal(
     schemaProperty(DocumentParseSchema, "screenshotPages").maxLength,
     MAX_PAGE_SELECTION_BYTES,
@@ -188,16 +214,14 @@ test("parse, search, and screenshot TypeBox schemas expose every resource maximu
   assertRange(DocumentSearchSchema, "numWorkers", 1, MAX_NUM_WORKERS);
   assertRange(DocumentSearchSchema, "maxPages", 1, MAX_PAGES);
   assertRange(DocumentSearchSchema, "dpi", MIN_DPI, MAX_DPI);
-  assertRange(DocumentSearchSchema, "maxResults", 1, MAX_RESULTS);
+  assertRange(DocumentSearchSchema, "limit", 1, MAX_RESULTS);
+  assertRange(DocumentSearchSchema, "offset", 0, Number.MAX_SAFE_INTEGER);
   const queries = schemaProperty(DocumentSearchSchema, "queries");
   assert.equal(queries.maxItems, MAX_SEARCH_QUERIES);
   const queryItems = queries.items;
   assert.ok(typeof queryItems === "object" && queryItems !== null && "maxLength" in queryItems);
   assert.equal(queryItems.maxLength, MAX_SEARCH_QUERY_BYTES);
-  assert.equal(
-    schemaProperty(DocumentSearchSchema, "targetPages").maxLength,
-    MAX_PAGE_SELECTION_BYTES,
-  );
+  assert.equal(schemaProperty(DocumentSearchSchema, "pages").maxLength, MAX_PAGE_SELECTION_BYTES);
 
   assertRange(DocumentScreenshotSchema, "dpi", MIN_DPI, MAX_DPI);
   assert.equal(
@@ -205,7 +229,49 @@ test("parse, search, and screenshot TypeBox schemas expose every resource maximu
     MAX_PAGE_SELECTION_BYTES,
   );
 
-  assert.equal("timeoutMs" in DocumentParseSchema.properties, false);
-  assert.equal("timeoutMs" in DocumentSearchSchema.properties, false);
-  assert.equal("timeoutMs" in DocumentScreenshotSchema.properties, false);
+  for (const schema of [DocumentParseSchema, DocumentSearchSchema, DocumentScreenshotSchema]) {
+    for (const name of ["timeoutMs", "maxResults", "targetPages"]) {
+      assert.equal(Object.hasOwn(schema.properties, name), false);
+    }
+  }
+});
+
+test("shared tool validation rejects migrated and unknown options without echoing passwords", () => {
+  for (const schema of [DocumentParseSchema, DocumentSearchSchema, DocumentScreenshotSchema]) {
+    const params = { path: "sample.pdf", password: "private-value" };
+    assert.throws(
+      () => validateToolParams({ ...params, targetPages: "2" }, schema),
+      /targetPages was removed in v6\. Use pages instead/,
+    );
+    assert.throws(
+      () => validateToolParams({ ...params, maxResults: 4 }, schema),
+      /maxResults was removed in v6\. Use limit for excerpts or output="summary"/,
+    );
+    assert.throws(
+      () => validateToolParams({ ...params, preciseBoundingBox: false }, schema),
+      /Unsupported LiteParse v1 option.*preciseBoundingBox.*LiteParse v2.*narrow work with pages/,
+    );
+    assert.throws(
+      () => validateToolParams({ ...params, page: 2 }, schema),
+      (error) =>
+        error instanceof Error &&
+        /Unknown option "page".*--help/.test(error.message) &&
+        !error.message.includes(params.password),
+    );
+  }
+});
+
+test("validation rejects blank and empty OCR language codes", () => {
+  for (const schema of [DocumentParseSchema, DocumentSearchSchema]) {
+    assert.throws(
+      () => validateToolParams({ path: "sample.pdf", ocrLanguage: " \t" }, schema),
+      /ocrLanguage must be a nonblank language code/,
+    );
+    for (const ocrLanguages of [[], [""], ["eng", " \t"], [1], "eng"]) {
+      assert.throws(
+        () => validateToolParams({ path: "sample.pdf", ocrLanguages }, schema),
+        /ocrLanguages must be a nonempty array of nonblank language codes/,
+      );
+    }
+  }
 });

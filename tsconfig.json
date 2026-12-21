@@ -13,5 +13,5 @@
     "verbatimModuleSyntax": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["extensions/**/*.ts", "extensions/**/*.mjs", "tests/**/*.ts"]
+  "include": ["extensions/**/*.ts", "extensions/**/*.mjs", "tests/**/*.ts", "benchmarks/*.ts"]
 }

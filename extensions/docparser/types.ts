@@ -6,7 +6,28 @@ export type DocumentParseParams = Static<typeof DocumentParseSchema>;
 export type DocumentOutputFormat = "text" | "json";
 export type OcrEngine = "auto" | "vision" | "tesseract";
 
-export type SearchMatchMode = "glob" | "substring" | "regex";
+export type SearchMatchMode = "glob" | "substring" | "exact" | "regex";
+export type Coverage = "complete" | "partial" | "unavailable";
+
+export interface HitWindow {
+  offset: number;
+  limit: number;
+}
+
+export interface ProcessedPages {
+  pageCount: number;
+  /** Physical page numbers returned by the parser, including empty pages. */
+  pageNumbers: number[];
+  emptyPages: number[];
+  totalPages: number | null;
+  cached: boolean;
+}
+
+interface TextCoverage {
+  coverage: Coverage;
+  coverageReasons: string[];
+  missingPages: number[];
+}
 
 /** PDF points (1/72 in), origin at the top-left corner of the page. */
 export interface SearchRect {
@@ -55,29 +76,38 @@ export interface NativeScreenshotMetadata {
   bytes: number;
 }
 
-export interface DocumentParseDetails {
+export interface DocumentParseDetails extends ProcessedPages, TextCoverage {
+  contractVersion: 6;
+  listsTruncated: boolean;
   sourcePath: string;
   resolvedPath: string;
   outputFormat: DocumentOutputFormat;
   outputPath: string;
   outputDir: string;
-  pageCount: number;
-  /** Pages in the whole document, or null when they could not be counted. */
-  totalPages: number | null;
-  /** Page text came from the page cache. */
-  cached: boolean;
   screenshotCount: number;
   screenshotDir?: string;
   screenshotPathsPreview?: string[];
   warnings?: string[];
 }
 
-/** One searched document: its result with only the returned hits, or why it was skipped. */
+export interface SearchedDocument extends ProcessedPages, TextCoverage {
+  sourcePath: string;
+  resolvedPath: string;
+  queries: SearchQuerySummary[];
+  ocrPages: number[];
+  /** One-based position in the global stream, independent of the current window. */
+  hits: Array<NativeSearchHit & { ordinal: number }>;
+  pages: SearchPageSize[];
+}
+
 export type DocumentSearchFile =
-  | ({ sourcePath: string; resolvedPath: string } & NativeSearchResult)
+  | SearchedDocument
   | { sourcePath: string; resolvedPath: string; error: string };
 
 export interface DocumentSearchDetails {
+  contractVersion: 6;
+  coverage: Coverage;
+  output: "summary" | "hits";
   sourcePath: string;
   resolvedPath: string;
   folder: boolean;
@@ -88,18 +118,25 @@ export interface DocumentSearchDetails {
   caseSensitive: boolean;
   fuzzy: boolean;
   documents: DocumentSearchFile[];
-  /** Some matches are not returned as detailed hits. */
-  truncatedByCount: boolean;
-  outputTruncated: boolean;
+  /** Some page ranges or unmatched file names were abbreviated in the text. */
+  listsTruncated: boolean;
+  limit?: number;
+  offset?: number;
+  returned?: number;
+  nextOffset?: number | null;
+  /** The hit block reached its byte budget before filling this window. */
+  outputTruncated?: boolean;
   warnings?: string[];
 }
 
 export interface DocumentScreenshotDetails {
+  contractVersion: 6;
+  coverage: "complete";
   sourcePath: string;
   resolvedPath: string;
   outputDir: string;
   screenshotDir: string;
-  screenshots: NativeScreenshotMetadata[];
+  screenshots: Array<NativeScreenshotMetadata & { inlineIndex: number | null }>;
   warnings?: string[];
 }
 
@@ -199,7 +236,8 @@ export interface NativeSearchJob {
   match: SearchMatchMode;
   caseSensitive: boolean;
   fuzzy: boolean;
-  maxResults: number;
+  /** No window requests counts and page lists only. */
+  window?: HitWindow;
   config: LiteParseToolConfig;
 }
 
@@ -215,30 +253,17 @@ export interface NativeScreenshotJob {
 
 export type NativeJob = NativeParseJob | NativeSearchJob | NativeScreenshotJob;
 
-export interface NativeParseResult {
-  pageCount: number;
-  /** Pages in the whole document, or null when they could not be counted. */
-  totalPages: number | null;
+export interface NativeParseResult extends ProcessedPages {
   outputBytes: number;
   outputPath: string;
-  /** Page text came from the page cache. */
-  cached: boolean;
 }
 
-export interface NativeSearchResult {
-  pageCount: number;
-  /** Pages in the whole document, or null when they could not be counted. */
-  totalPages: number | null;
+export interface NativeSearchResult extends ProcessedPages {
   queries: SearchQuerySummary[];
   hits: NativeSearchHit[];
   /** Sizes of the pages that have returned hits. */
   pages: SearchPageSize[];
-  /** Pages with no extractable text: matches there cannot be found. */
-  emptyPages: number[];
   ocrPages: number[];
-  truncatedByCount: boolean;
-  /** Page text came from the page cache. */
-  cached: boolean;
 }
 
 export interface NativeScreenshotResult {

@@ -13,9 +13,16 @@ import {
 } from "../extensions/docparser/constants.ts";
 import {
   NativeOperationError,
+  NativeProtocolError,
   createNativeExecutor,
 } from "../extensions/docparser/native-executor.ts";
-import type { LiteParseToolConfig } from "../extensions/docparser/types.ts";
+import {
+  PROTOCOL_VERSION,
+  ProtocolValidationError,
+  validateWorkerRequest,
+  validateWorkerResponse,
+} from "../extensions/docparser/native-protocol.mjs";
+import type { LiteParseToolConfig, NativeSearchJob } from "../extensions/docparser/types.ts";
 
 const fixture = resolve("assets/diagnostic.pdf");
 const config: LiteParseToolConfig = {
@@ -50,6 +57,8 @@ export class LiteParse {
     if (this.config.targetPages && this.config.targetPages !== "1") return { text: "", pages: [] };
     const control = JSON.parse(await readFile(inputPath, "utf8"));
     if (control.parseLog) await appendFile(control.parseLog, "parse\\n");
+    if (control.rejectPassword)
+      throw new Error("Incorrect password: " + this.config.password + " " + JSON.stringify(this.config.password));
     const textItems = control.searchItems ?? [];
     const text = textItems.map((item) => item.text).join(" ");
     return {
@@ -59,6 +68,8 @@ export class LiteParse {
   }
   async screenshot(inputPath, pages) {
     const control = JSON.parse(await readFile(inputPath, "utf8"));
+    if (control.rejectPassword)
+      throw new Error("Incorrect password: " + this.config.password + " " + JSON.stringify(this.config.password));
     if (control.invocationLog) await appendFile(control.invocationLog, JSON.stringify(pages) + "\\n");
     const pageNum = pages[0];
     const bytes = control.screenshotSizes[String(pageNum)];
@@ -118,6 +129,8 @@ test("real worker parses, searches, and screenshots a minimal PDF through bounde
     config,
   });
   assert.equal(parsed.pageCount, 1);
+  assert.deepEqual(parsed.pageNumbers, [1]);
+  assert.deepEqual(parsed.emptyPages, []);
   assert.equal(parsed.totalPages, 1);
   assert.equal(parsed.outputPath, outputPath);
   assert.equal((await stat(outputPath)).size, parsed.outputBytes);
@@ -139,7 +152,7 @@ test("real worker parses, searches, and screenshots a minimal PDF through bounde
     stagingDir: join(directory, ".search-job"),
     queries: ["Hello"],
     ...searchDefaults,
-    maxResults: 10,
+    window: { offset: 0, limit: 10 },
     config,
   });
   assert.equal(searched.hits.length, 1);
@@ -152,7 +165,7 @@ test("real worker parses, searches, and screenshots a minimal PDF through bounde
   assert.ok(hit.width > 0 && hit.width < item.width);
   assert.equal(hit.approximate, undefined);
   assert.deepEqual(searched.queries, [{ total: 1, pages: [1] }]);
-  assert.equal(searched.truncatedByCount, false);
+  assert.deepEqual(searched.pageNumbers, [1]);
 
   const screenshotDir = join(directory, "screenshots");
   const screenshots = await executor.execute({
@@ -172,7 +185,7 @@ test("real worker parses, searches, and screenshots a minimal PDF through bounde
   );
 });
 
-test("real worker counts every page of a document longer than the parsed range", async (t) => {
+test("real worker reports actual pages, gaps and empty pages in a selection", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "native-worker-page-count-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const pageCount = 5;
@@ -180,7 +193,7 @@ test("real worker counts every page of a document longer than the parsed range",
   const kids: string[] = [];
   for (let page = 1; page <= pageCount; page += 1) {
     const pageObject = objects.length + 1;
-    const draw = `BT /F1 24 Tf 72 700 Td (Page ${page}) Tj ET\n`;
+    const draw = page === 3 ? "\n" : `BT /F1 24 Tf 72 700 Td (Page ${page}) Tj ET\n`;
     kids.push(`${pageObject} 0 R`);
     objects.push(
       `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${pageObject + 2} 0 R >> >> /Contents ${pageObject + 1} 0 R >>`,
@@ -209,15 +222,38 @@ test("real worker counts every page of a document longer than the parsed range",
       stagingDir: join(directory, stagingName),
       queries: ["page"],
       ...searchDefaults,
-      maxResults: 10,
       config: { ...config, maxPages: 2, ...pageConfig },
     });
   const firstPages = await search(".first", {});
-  assert.deepEqual([firstPages.pageCount, firstPages.totalPages], [2, 5]);
-  const selected = await search(".selected", { targetPages: "4" });
-  assert.deepEqual([selected.pageCount, selected.totalPages], [1, 5]);
+  assert.equal(firstPages.totalPages, 5);
+  assert.deepEqual(firstPages.pageNumbers, [1, 2]);
+  const selection = { maxPages: 4, targetPages: "1,3,5,8" };
+  const selected = await search(".selected", selection);
+  assert.equal(selected.totalPages, 5);
+  assert.deepEqual(selected.pageNumbers, [1, 3, 5]);
+  assert.deepEqual(selected.emptyPages, [3]);
+  assert.deepEqual(selected.queries, [{ total: 2, pages: [1, 5] }]);
+  assert.deepEqual(selected.hits, []);
+  assert.deepEqual(selected.pages, []);
+
+  const outputPath = join(directory, "selected.txt");
+  const parsed = await executor.execute({
+    operation: "parse",
+    inputPath,
+    stagingDir: join(directory, ".parse-selected"),
+    outputPath,
+    config: { ...config, ...selection, outputFormat: "text" },
+  });
+  assert.deepEqual(parsed.pageNumbers, [1, 3, 5]);
+  assert.deepEqual(parsed.emptyPages, [3]);
+  assert.deepEqual((await readFile(outputPath, "utf8")).match(/^--- page \d+ ---$/gm), [
+    "--- page 1 ---",
+    "--- page 3 ---",
+    "--- page 5 ---",
+  ]);
+
   const all = await search(".all", { maxPages: 10 });
-  assert.deepEqual([all.pageCount, all.totalPages, all.queries[0].total], [5, 5, 5]);
+  assert.deepEqual([all.pageCount, all.totalPages, all.queries[0].total], [5, 5, 4]);
 });
 
 test(
@@ -312,7 +348,7 @@ test(
       stagingDir: join(directory, ".vision-search"),
       queries: ["Hello Pi"],
       ...searchDefaults,
-      maxResults: 5,
+      window: { offset: 0, limit: 5 },
       config: visionConfig,
     });
     assert.ok(searched.hits.some((hit) => hit.pageNum === 1 && hit.width > 0));
@@ -326,26 +362,6 @@ test("worker enforces search and screenshot result boundaries with fake LitePars
   const executor = createNativeExecutor({ timeoutMs: 30_000 });
   t.after(() => executor.dispose());
 
-  const countInput = join(directory, "search-count.json");
-  await writeFile(
-    countInput,
-    JSON.stringify({
-      searchItems: [textItem("hit one", 0), textItem("hit two", 1), textItem("hit three", 2)],
-    }),
-  );
-  const countResult = await executor.execute({
-    operation: "search",
-    inputPath: countInput,
-    stagingDir: join(directory, ".search-count"),
-    queries: ["hit"],
-    ...searchDefaults,
-    maxResults: 2,
-    config,
-  });
-  assert.equal(countResult.hits.length, 2);
-  assert.deepEqual(countResult.queries, [{ total: 3, pages: [1] }]);
-  assert.equal(countResult.truncatedByCount, true);
-
   const bytesInput = join(directory, "search-bytes.json");
   await writeFile(bytesInput, JSON.stringify({ searchItems: [textItem("x".repeat(1024 * 1024))] }));
   const bytesResult = await executor.execute({
@@ -354,7 +370,7 @@ test("worker enforces search and screenshot result boundaries with fake LitePars
     stagingDir: join(directory, ".search-bytes"),
     queries: ["x*"],
     ...searchDefaults,
-    maxResults: 2,
+    window: { offset: 0, limit: 2 },
     config,
   });
   assert.equal(bytesResult.hits.length, 1);
@@ -456,7 +472,7 @@ test("worker recovers text before writing artifacts and searching", async (t) =>
     stagingDir: join(directory, ".search"),
     queries: ["Задачи"],
     ...searchDefaults,
-    maxResults: 10,
+    window: { offset: 0, limit: 10 },
     config,
   });
   assert.equal(searched.hits.length, 1);
@@ -479,7 +495,7 @@ test("parse and search share cached page text until the document changes", async
       stagingDir: join(directory, stagingName),
       queries,
       ...searchDefaults,
-      maxResults: 10,
+      window: { offset: 0, limit: 10 },
       config: { ...config, password },
     });
   await writeFile(inputPath, JSON.stringify({ parseLog, searchItems: [textItem("alpha beta")] }));
@@ -506,8 +522,167 @@ test("parse and search share cached page text until the document changes", async
 
   const protectedSearch = await search(["gamma"], ".protected-1", "secret");
   const protectedAgain = await search(["gamma"], ".protected-2", "secret");
-  assert.deepEqual([protectedSearch.cached, protectedAgain.cached], [false, false]);
-  assert.equal((await readFile(parseLog, "utf8")).trim().split("\n").length, 4);
+  const emptyPassword = await search(["gamma"], ".protected-empty", "");
+  assert.deepEqual(
+    [protectedSearch.cached, protectedAgain.cached, emptyPassword.cached],
+    [false, false, false],
+  );
+  assert.equal((await readFile(parseLog, "utf8")).trim().split("\n").length, 5);
+});
+
+test("worker counts exact matches in summary and preserves the same order across hit windows", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "native-worker-exact-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await installFakeLiteParse(t, directory);
+  const executor = createNativeExecutor({ timeoutMs: 30_000 });
+  t.after(() => executor.dispose());
+  const inputPath = join(directory, "literal.json");
+  await writeFile(
+    inputPath,
+    JSON.stringify({ searchItems: [textItem("AB-123 AB123 AB—123 ab-123 XAB-123Y C++ a+b")] }),
+  );
+  const job = {
+    operation: "search",
+    inputPath,
+    queries: ["AB-123", "C++", "a+b"],
+    match: "exact",
+    caseSensitive: true,
+    fuzzy: false,
+    config,
+  } satisfies Omit<NativeSearchJob, "stagingDir">;
+  const search = (name: string, window?: NativeSearchJob["window"]) =>
+    executor.execute({ ...job, stagingDir: join(directory, name), window });
+
+  const summary = await search(".summary");
+  assert.deepEqual(summary.queries, [
+    { total: 2, pages: [1] },
+    { total: 1, pages: [1] },
+    { total: 1, pages: [1] },
+  ]);
+  assert.deepEqual(summary.hits, []);
+  assert.deepEqual(summary.pages, []);
+  const insensitive = await executor.execute({
+    ...job,
+    stagingDir: join(directory, ".insensitive"),
+    caseSensitive: false,
+  });
+  assert.deepEqual(
+    insensitive.queries.map(({ total }) => total),
+    [3, 1, 1],
+  );
+  const whole = await search(".whole", { offset: 0, limit: 200 });
+  assert.deepEqual(whole.queries, summary.queries);
+  assert.deepEqual(
+    whole.hits.map(({ query, text }) => [query, text]),
+    [
+      [0, "AB-123"],
+      [1, "C++"],
+      [2, "a+b"],
+      [0, "AB-123"],
+    ],
+  );
+  const first = await search(".first", { offset: 0, limit: 1 });
+  const middle = await search(".middle", { offset: 1, limit: 2 });
+  const last = await search(".last", { offset: 3, limit: 2 });
+  assert.deepEqual([...first.hits, ...middle.hits, ...last.hits], whole.hits);
+  const exhausted = await search(".exhausted", { offset: Number.MAX_SAFE_INTEGER, limit: 1 });
+  assert.deepEqual(exhausted.queries, summary.queries);
+  assert.deepEqual(exhausted.hits, []);
+  assert.deepEqual(exhausted.pages, []);
+
+  for (const window of [
+    { offset: 0, limit: 0 },
+    { offset: 0, limit: 201 },
+    { offset: 0, limit: 1.5 },
+    { offset: -1, limit: 1 },
+    { offset: 0.5, limit: 1 },
+    { offset: Number.MAX_SAFE_INTEGER + 1, limit: 1 },
+  ]) {
+    await assert.rejects(search(".invalid", window), NativeProtocolError);
+  }
+  await assert.rejects(stat(join(directory, ".invalid")), { code: "ENOENT" });
+
+  const wire = {
+    ...job,
+    version: PROTOCOL_VERSION,
+    jobId: "summary",
+    stagingDir: join(directory, ".wire"),
+  };
+  assert.throws(() => validateWorkerRequest({ ...wire, version: PROTOCOL_VERSION - 1 }), /version/);
+  assert.throws(
+    () => validateWorkerRequest({ ...wire, maxResults: 2 }),
+    /unknown field: maxResults/,
+  );
+  assert.throws(() => validateWorkerRequest({ ...wire, fuzzy: true }), /requires glob/);
+  assert.throws(
+    () => validateWorkerRequest({ ...wire, config: { ...config, targetPages: "1,3" } }),
+    /exceeds maxPages/,
+  );
+  assert.throws(
+    () => validateWorkerRequest({ ...wire, config: { ...config, targetPages: "4294967296" } }),
+    /page numbers/,
+  );
+  const respond = (result: typeof summary) =>
+    validateWorkerResponse(
+      { version: PROTOCOL_VERSION, operation: wire.operation, jobId: wire.jobId, ok: true, result },
+      wire,
+    );
+  assert.throws(() => respond(whole), ProtocolValidationError);
+  assert.throws(() => respond({ ...summary, pages: whole.pages }), /pages does not match/);
+  assert.throws(() => respond({ ...summary, emptyPages: [2] }), /processed pages/);
+});
+
+test("worker rejects invalid patterns before parsing and does not expose document passwords", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "native-worker-argument-errors-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await installFakeLiteParse(t, directory);
+  const executor = createNativeExecutor({ timeoutMs: 30_000 });
+  t.after(() => executor.dispose());
+  const parseLog = join(directory, "parse.log");
+  const inputPath = join(directory, "protected.json");
+  await writeFile(inputPath, JSON.stringify({ parseLog, rejectPassword: true }));
+  await assert.rejects(
+    executor.execute({
+      operation: "search",
+      inputPath,
+      stagingDir: join(directory, ".invalid-pattern"),
+      queries: ["["],
+      ...searchDefaults,
+      match: "regex",
+      config,
+    }),
+    /invalid .*regular expression|invalid regex/i,
+  );
+  await assert.rejects(stat(parseLog), { code: "ENOENT" });
+
+  const password = 'private-password-"line\nbreak"';
+  const redacted = (error: unknown) =>
+    error instanceof NativeOperationError &&
+    error.message.includes("Incorrect password:") &&
+    !error.message.includes(password) &&
+    !error.message.includes(JSON.stringify(password).slice(1, -1));
+  await assert.rejects(
+    executor.execute({
+      operation: "parse",
+      inputPath,
+      stagingDir: join(directory, ".protected-parse"),
+      outputPath: join(directory, "protected.txt"),
+      config: { ...config, password },
+    }),
+    redacted,
+  );
+  await assert.rejects(
+    executor.execute({
+      operation: "screenshot",
+      inputPath,
+      stagingDir: join(directory, ".protected-screenshot"),
+      outputDir: join(directory, "protected-screenshots"),
+      pages: [1],
+      dpi: 72,
+      password,
+    }),
+    redacted,
+  );
 });
 
 test("failed screenshot cleanup cannot remove an earlier parse artifact", async (t) => {

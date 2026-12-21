@@ -1,0 +1,154 @@
+[
+  {
+    "file": "lecture-river-scale.pdf",
+    "kind": "native",
+    "pages": [
+      "Лекция 04. Как читать речную шкалу\nСТВОР 04\nУ Клёнового брода водомерная рейка закреплена на каменной опоре. Нуль водомерной рейки отмечает условную высоту, а не дно реки. Поэтому отсчёт 126 см нельзя принимать за глубину у берега.\nПоставьте глаз на высоте воды и подождите, пока пройдёт волна от лодки. Запишите три отсчёта с интервалом 30 секунд. Если край воды качается между делениями, берите середину колебаний, а не самое высокое значение.\nРазность читают со знаком: 126 − 131 = −5 см. В журнале слово «убыль» ставят рядом с числом, чтобы не спутать его с отметкой следующего дня. На полях оставьте место для времени наблюдения.\nДомашнее задание: объясните, почему два поста на одной реке могут показать разные числа при одинаковом подъёме воды.",
+      "Лекция 04. Запись после дождя\nПОСТ 17\nПосле ночного дождя старое русло заполнилось не сразу. Дежурная пришла к водомерной рейке в 07:10 и повторила измерение в 07:40. До полудня она не переносила нуль шкалы, хотя нижние деления покрыла глина.\nНа схеме серая полоса шириной 2–3 м отмечает место, где нельзя стоять во время отсчёта. В тетради рядом с отметкой 131 см записали ветер и время прохода лодки. На следующий день эти записи помогли объяснить короткий скачок.\nРезервная метка на опоре выше нуля на 28 см. Если водомерная рейка сместится, сначала проверьте расстояние до резервной метки, а потом начните новую строку журнала."
+    ],
+    "queries": [
+      {
+        "text": "СТВОР 04",
+        "match": "exact",
+        "expected": [1, 0],
+        "box": [59.01, 91.64, 87.54, 13.61]
+      },
+      {
+        "text": "ПОСТ 17",
+        "match": "exact",
+        "expected": [0, 1],
+        "box": [59.77, 91.64, 76.59, 13.61]
+      },
+      { "text": "водомерн*", "match": "glob", "expected": [2, 2] },
+      { "text": "кл?нового", "match": "glob", "expected": [1, 0] },
+      { "text": "замер*", "match": "glob", "expected": [0, 0] },
+      { "text": "отсчёт", "match": "substring", "expected": [2, 1] },
+      { "text": "(?<!\\d)07:[0-5]\\d(?!\\d)", "match": "regex", "expected": [0, 2] },
+      { "text": "−\\d+\\s*см", "match": "regex", "expected": [1, 0] },
+      { "text": "(?<!\\d)07:5\\d(?!\\d)", "match": "regex", "expected": [0, 0] }
+    ]
+  },
+  {
+    "file": "identifier-notes.pdf",
+    "kind": "native",
+    "pages": [
+      "Blue drawer label register\nCOVE-418\nThe label above belongs to the blue drawer. The slip inside the grey drawer reads СOVE-418; its first letter is Cyrillic. Keep the two records separate when copying them into the register.\nA short runner carries QUAY-52. A narrow paper sleeve reads QUAY‑52. The dial log uses QUAY–52 for a span, QUAY—52 in its margin and QUAY−52 in a subtraction note. Write the mark you see, even when the drawer closes over one end.\nThe lower shelf has tag COVE-41B and the spare tray has tag COVE-4I8. A ticket marked LOCK-0O has a zero before the letter O. A ticket marked LOCK-O0 reverses them.\nThe lunch slip says café on the front and café on the carbon copy. The clerk wrote pin+clip on the envelope. Neither mark means that the drawer contains a spare spring."
+    ],
+    "queries": [
+      {
+        "text": "COVE-418",
+        "match": "exact",
+        "expected": [1],
+        "box": [59.01, 91.64, 89.03, 13.61]
+      },
+      { "text": "cove-418", "match": "exact", "expected": [0] },
+      { "text": "СOVE-418", "match": "exact", "expected": [1] },
+      { "text": "QUAY‑52", "match": "exact", "expected": [1] },
+      { "text": "LOCK-0O", "match": "exact", "expected": [1] },
+      { "text": "LOCK-00", "match": "exact", "expected": [0] },
+      { "text": "café", "match": "exact", "expected": [1] },
+      { "text": "café", "match": "exact", "expected": [1] },
+      { "text": "pin+clip", "match": "exact", "expected": [1] },
+      { "text": "-4", "match": "substring", "expected": [4] },
+      { "text": "dr?wer", "match": "glob", "expected": [5] },
+      { "text": "drawbridge", "match": "glob", "expected": [0] },
+      { "text": "(?<!\\w)QUAY[-‑–—−]52(?!\\d)", "match": "regex", "expected": [5] },
+      { "text": "QUAY\\s*:\\s*52", "match": "regex", "expected": [0] }
+    ]
+  },
+  {
+    "file": "legacy-pump-journal.pdf",
+    "kind": "legacy",
+    "pages": [
+      "Журнал старой насосной\nЁмкость у Мельничного пруда опорожняют по четвергам. Сначала смотритель ставит деревянный лоток под нижний кран и проверяет, свободен ли желоб у стены.\nКогда струя ослабеет, подождите одну минуту. Затем снимите сетку, промойте её в ведре и верните на место. Не закрывайте кран, пока в лотке остаются листья.\nВ журнале запишите время слива и цвет воды. Если на дне есть песок, возьмите пробу в банку и приклейте бумажную бирку. Отнесите банку мастеру до обеда."
+    ],
+    "queries": [
+      { "text": "Ёмкость", "match": "exact", "expected": [1] },
+      { "text": "ёмкость", "match": "exact", "expected": [0] },
+      { "text": "кран*", "match": "glob", "expected": [2] },
+      { "text": "бир?у", "match": "glob", "expected": [1] },
+      { "text": "послезавтра", "match": "glob", "expected": [0] },
+      { "text": "лот", "match": "substring", "expected": [2] },
+      { "text": "бумажн[а-я]+\\s+бир[а-я]+", "match": "regex", "expected": [1] }
+    ]
+  },
+  {
+    "file": "columns-shift-guide.pdf",
+    "kind": "columns",
+    "pages": [
+      "West gate shift guide\nMorning latch\nThe morning keeper lifts the west latch after the first delivery. Leave the east chain in place until the cart is on level ground.\nTake the red chalk from the tray and draw one short line beside the hinge. If the mark rubs off, note the time on the route card.\nReturn the route card to the small drawer before visiting the yard. The closing keeper checks the latch against that card.\nВечерний обход\nВечерний обход начинают у сарая. Дежурный берёт ключ с синей биркой и оставляет второй ключ в ящике у двери.\nПосле осмотра ворот мел убирают с подоконника. Если на пороге осталась вода, отметьте её уровень на обороте карточки.\nВ конце обхода закрывают ставни. Карточку кладут под план двора, чтобы утром её не унесли вместе с почтой.\nRoute card W7"
+    ],
+    "queries": [
+      { "text": "route card", "match": "substring", "expected": [3] },
+      { "text": "Route card W7", "match": "exact", "expected": [1] },
+      { "text": "keep?r", "match": "glob", "expected": [2] },
+      { "text": "клю?", "match": "glob", "expected": [2] },
+      { "text": "padlock*", "match": "glob", "expected": [0] },
+      { "text": "red\\s+chalk", "match": "regex", "expected": [1] },
+      { "text": "route\\s+card\\s+W8", "match": "regex", "expected": [0] }
+    ]
+  },
+  {
+    "file": "table-pump-readings.pdf",
+    "kind": "table",
+    "pages": [
+      "Workshop pressure readings\nThe bench gauge was read before and after each valve opened. A negative loss means the pressure rose. All readings use the same gauge.\nValve Start, kPa End, kPa Loss, kPa\nA12 104.0 98.5 5.5\nA21 96.0 96.5 −0.5\nB07 112.5 110.0 2.5\nB70 101.0 100.5 0.5\nC03 89.5 89.5 0.0\nValve A21 was checked twice because its handle stuck before the first reading. The log shows the second run. The two B valves feed separate pipes."
+    ],
+    "queries": [
+      { "text": "A21", "match": "exact", "expected": [2] },
+      { "text": "89.5", "match": "substring", "expected": [2] },
+      { "text": "valv*", "match": "glob", "expected": [4] },
+      { "text": "(?<![\\d.])−0\\.5(?!\\d)", "match": "regex", "expected": [1] },
+      { "text": "B07\\s+112\\.5\\s+110\\.0\\s+2\\.5", "match": "regex", "expected": [1] },
+      { "text": "B70\\s+101\\.0\\s+100\\.5\\s+2\\.5", "match": "regex", "expected": [0] }
+    ]
+  },
+  {
+    "file": "scan-ferry-notice.pdf",
+    "kind": "scan",
+    "pages": [
+      "Ferry landing notice\nOn Tuesday the small ferry leaves from the shelter with the green roof. Walk past the dry fountain and wait beside the painted bench until the keeper opens the gate.\nTake one paper ticket for each bicycle. Put the ticket in your coat pocket before crossing the ramp. The keeper counts tickets near the mooring post and leaves the gate open until the ramp is clear.\nThe first departure is at 08:15. If the landing is flooded, the keeper hangs a yellow board on the fence. The notice inside the shelter lists the next departure."
+    ],
+    "queries": [
+      { "text": "keep?r", "match": "glob", "expected": [3] },
+      { "text": "ticket*", "match": "glob", "expected": [3] },
+      { "text": "mooring", "match": "glob", "fuzzy": true, "expected": [1] },
+      { "text": "berth*", "match": "glob", "expected": [0] },
+      { "text": "08:15", "match": "exact", "expected": [1] },
+      { "text": "[0-2]\\d:[0-5]\\d", "match": "regex", "expected": [1] },
+      { "text": "08:(?:30|45)", "match": "regex", "expected": [0] }
+    ]
+  },
+  {
+    "file": "scan-bindery-copy.jpg",
+    "kind": "scan",
+    "pages": [
+      "Записка из переплётной\nПереплётчик оставил две тетради на верхней полке. У одной отошла обложка, а у другой порвалась нитка у сгиба. Положите между ними лист серой бумаги, чтобы не перепутать работу.\nК обеду нужно нарезать узкие полоски ткани. Когда клей подсохнет, прижмите края гладкой дощечкой. Не кладите дощечку на свежую надпись, иначе буквы отпечатаются на ткани.\nНа корешке синей тетради карандашом написано «Липа». Вторую тетрадь вернут в читальный зал после четверга. Квитанция осталась в жестяной коробке у окна."
+    ],
+    "queries": [
+      { "text": "переплётчик", "match": "glob", "fuzzy": true, "expected": [1] },
+      { "text": "переплётчк", "match": "glob", "fuzzy": true, "expected": [1] },
+      { "text": "термометр", "match": "glob", "fuzzy": true, "expected": [0] },
+      { "text": "тетрад*", "match": "glob", "expected": [3] },
+      { "text": "дощечк", "match": "substring", "expected": [2] },
+      { "text": "«Липа»", "match": "exact", "expected": [1] },
+      { "text": "жестяно[йе]\\s+коробк[ае]", "match": "regex", "expected": [1] }
+    ]
+  },
+  {
+    "file": "mixed-greenhouse-round.pdf",
+    "kind": "mixed",
+    "pages": [
+      "Greenhouse evening round\nThe runner waters the two seed trays on the lower bench and leaves the empty can by the tap. The tray of sorrel stays dry until the morning round.\nOpen the small roof vent before closing the side door. The paper strip tied to the handle shows whether the vent is moving. If the strip hangs still, check the wooden stop.\nWrite the temperature on the slate beside the steps. Do not copy yesterday's value from the corner of the board. The slate must be blank before the next shift begins.\nArchive footer GATE-706"
+    ],
+    "queries": [
+      { "text": "GATE-706", "match": "exact", "expected": [1] },
+      { "text": "GATE-760", "match": "exact", "expected": [0] },
+      { "text": "roof * before", "match": "glob", "expected": [1] },
+      { "text": "root * before", "match": "glob", "expected": [0] },
+      { "text": "slate", "match": "substring", "expected": [2] },
+      { "text": "GATE-[0-9]{3}(?!\\d)", "match": "regex", "expected": [1] },
+      { "text": "GATE-[0-9]{4}(?!\\d)", "match": "regex", "expected": [0] }
+    ]
+  }
+]

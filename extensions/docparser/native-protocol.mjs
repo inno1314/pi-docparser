@@ -2,12 +2,13 @@
 
 import { isAbsolute, relative } from "node:path";
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 export const REQUEST_MAX_BYTES = 64 * 1024;
 export const RESPONSE_MAX_BYTES = 1024 * 1024;
 
+const MAX_PAGE_NUMBER = 2 ** 32 - 1;
 const OPERATIONS = new Set(["parse", "search", "screenshot"]);
-const SEARCH_MATCH_MODES = new Set(["glob", "substring", "regex"]);
+const SEARCH_MATCH_MODES = new Set(["glob", "substring", "exact", "regex"]);
 
 export class ProtocolValidationError extends Error {
   /** @param {string} message */
@@ -124,18 +125,35 @@ function validateConfig(value) {
     );
   }
   assertInteger(value.numWorkers, "request.config.numWorkers", 1, 8);
-  assertInteger(value.maxPages, "request.config.maxPages", 1, 1000);
+  const maxPages = assertInteger(value.maxPages, "request.config.maxPages", 1, 1000);
   assertInteger(value.dpi, "request.config.dpi", 72, 300);
   assertBoolean(value.preserveVerySmallText, "request.config.preserveVerySmallText");
   if (value.quiet !== true) throw new ProtocolValidationError("request.config.quiet must be true.");
   for (const key of optional) {
     if (key in value) assertString(value[key], `request.config.${key}`);
   }
-  if (
-    typeof value.targetPages === "string" &&
-    Buffer.byteLength(value.targetPages, "utf8") > 16 * 1024
-  ) {
-    throw new ProtocolValidationError("request.config.targetPages exceeds its UTF-8 byte limit.");
+  if (typeof value.targetPages === "string") {
+    if (Buffer.byteLength(value.targetPages, "utf8") > 16 * 1024)
+      throw new ProtocolValidationError("request.config.targetPages exceeds its UTF-8 byte limit.");
+    // The host expands ranges, sorts and deduplicates before creating the LiteParse config.
+    const tokens = value.targetPages.split(",");
+    if (tokens.length > maxPages)
+      throw new ProtocolValidationError("request.config.targetPages exceeds maxPages.");
+    let previous = 0;
+    for (const token of tokens) {
+      const page = Number(token);
+      if (
+        !Number.isInteger(page) ||
+        page <= previous ||
+        page > MAX_PAGE_NUMBER ||
+        String(page) !== token
+      ) {
+        throw new ProtocolValidationError(
+          "request.config.targetPages must be an ascending comma-separated list of distinct page numbers.",
+        );
+      }
+      previous = page;
+    }
   }
 }
 
@@ -176,10 +194,9 @@ export function validateWorkerRequest(value) {
         "match",
         "caseSensitive",
         "fuzzy",
-        "maxResults",
         "config",
       ],
-      [],
+      ["window"],
       "search request",
     );
     if (!Array.isArray(value.queries) || value.queries.length < 1 || value.queries.length > 20) {
@@ -194,14 +211,27 @@ export function validateWorkerRequest(value) {
       }
     });
     if (!SEARCH_MATCH_MODES.has(/** @type {string} */ (value.match))) {
-      throw new ProtocolValidationError("request.match must be glob, substring, or regex.");
+      throw new ProtocolValidationError("request.match must be glob, substring, exact, or regex.");
     }
     assertBoolean(value.caseSensitive, "request.caseSensitive");
     assertBoolean(value.fuzzy, "request.fuzzy");
     if (value.fuzzy && value.match !== "glob") {
       throw new ProtocolValidationError("request.fuzzy requires glob matching.");
     }
-    assertInteger(value.maxResults, "request.maxResults", 1, 200);
+    if ("window" in value) {
+      if (!isRecord(value.window))
+        throw new ProtocolValidationError("request.window must be an object.");
+      assertKeys(value.window, ["offset", "limit"], [], "request.window");
+      assertInteger(value.window.limit, "request.window.limit", 1, 200);
+      if (
+        !Number.isSafeInteger(value.window.offset) ||
+        /** @type {number} */ (value.window.offset) < 0
+      ) {
+        throw new ProtocolValidationError(
+          "request.window.offset must be a non-negative safe integer.",
+        );
+      }
+    }
     validateConfig(value.config);
   } else {
     assertKeys(
@@ -218,7 +248,7 @@ export function validateWorkerRequest(value) {
     }
     const seen = new Set();
     for (const page of value.pages) {
-      const parsed = assertInteger(page, "request.pages entry", 1, 2 ** 32 - 1);
+      const parsed = assertInteger(page, "request.pages entry", 1, MAX_PAGE_NUMBER);
       if (seen.has(parsed))
         throw new ProtocolValidationError("request.pages must not contain duplicates.");
       seen.add(parsed);
@@ -237,11 +267,18 @@ function assertRect(value, label) {
   for (const key of ["x", "y", "width", "height"]) assertFinite(value[key], `${label}.${key}`);
 }
 
-/** @param {unknown} value @param {string} label @param {number} maximum */
-function assertPageList(value, label, maximum) {
+/** @param {unknown} value @param {string} label @param {number} maximum @param {Set<number>} [processed] */
+function assertPageList(value, label, maximum, processed) {
   if (!Array.isArray(value) || value.length > maximum)
     throw new ProtocolValidationError(`${label} is invalid.`);
-  for (const page of value) assertInteger(page, `${label} entry`, 1, 2 ** 32 - 1);
+  let previous = 0;
+  for (const entry of value) {
+    const page = assertInteger(entry, `${label} entry`, 1, MAX_PAGE_NUMBER);
+    if (page <= previous || (processed && !processed.has(page)))
+      throw new ProtocolValidationError(`${label} must contain distinct processed pages in order.`);
+    previous = page;
+  }
+  return /** @type {number[]} */ (value);
 }
 
 /** @param {Record<string, unknown>} hit @param {string} label @param {number} queryCount */
@@ -253,7 +290,7 @@ function validateHit(hit, label, queryCount) {
     label,
   );
   assertInteger(hit.query, `${label}.query`, 0, queryCount - 1);
-  assertInteger(hit.pageNum, `${label}.pageNum`, 1, 2 ** 32 - 1);
+  assertInteger(hit.pageNum, `${label}.pageNum`, 1, MAX_PAGE_NUMBER);
   for (const key of ["text", "before", "after"]) assertString(hit[key], `${label}.${key}`);
   for (const key of ["x", "y", "width", "height"]) assertFinite(hit[key], `${label}.${key}`);
   if (hit.source !== "text" && hit.source !== "ocr")
@@ -271,18 +308,30 @@ function validateHit(hit, label, queryCount) {
       throw new ProtocolValidationError(`${label}.${key} must be true when present.`);
 }
 
-/**
- * totalPages is null when the worker could not count pages, else at least the parsed count.
- * @param {Record<string, unknown>} result @param {string} label
- */
-function assertTotalPages(result, label) {
-  if (result.totalPages === null) return;
-  assertInteger(
-    result.totalPages,
-    `${label}.totalPages`,
-    /** @type {number} */ (result.pageCount),
-    2 ** 32 - 1,
-  );
+/** @param {Record<string, unknown>} result @param {Record<string, unknown>} request @param {string} label */
+function validateCoverage(result, request, label) {
+  const config = /** @type {{ maxPages: number, targetPages?: string }} */ (request.config);
+  const count = assertInteger(result.pageCount, `${label}.pageCount`, 0, config.maxPages);
+  const pageNumbers = assertPageList(result.pageNumbers, `${label}.pageNumbers`, count);
+  if (pageNumbers.length !== count)
+    throw new ProtocolValidationError(`${label}.pageNumbers does not match pageCount.`);
+  if (result.totalPages !== null) {
+    assertInteger(
+      result.totalPages,
+      `${label}.totalPages`,
+      pageNumbers.at(-1) ?? 0,
+      MAX_PAGE_NUMBER,
+    );
+  }
+  if (config.targetPages) {
+    const selected = new Set(config.targetPages.split(",").map(Number));
+    if (pageNumbers.some((page) => !selected.has(page)))
+      throw new ProtocolValidationError(`${label}.pageNumbers contains an unrequested page.`);
+  }
+  const processed = new Set(pageNumbers);
+  assertPageList(result.emptyPages, `${label}.emptyPages`, count, processed);
+  assertBoolean(result.cached, `${label}.cached`);
+  return processed;
 }
 
 /** Strictly validates a response and matches it to a request. @param {unknown} value @param {Record<string, unknown>} request */
@@ -317,75 +366,84 @@ export function validateWorkerResponse(value, request) {
   if (request.operation === "parse") {
     assertKeys(
       result,
-      ["pageCount", "totalPages", "outputBytes", "outputPath", "cached"],
+      [
+        "pageCount",
+        "pageNumbers",
+        "totalPages",
+        "emptyPages",
+        "outputBytes",
+        "outputPath",
+        "cached",
+      ],
       [],
       "parse result",
     );
-    assertInteger(
-      result.pageCount,
-      "parse result.pageCount",
-      0,
-      /** @type {number} */ (/** @type {Record<string, unknown>} */ (request.config).maxPages),
-    );
-    assertTotalPages(result, "parse result");
+    validateCoverage(result, request, "parse result");
     assertInteger(result.outputBytes, "parse result.outputBytes", 0, 256 * 1024 * 1024);
     if (result.outputPath !== request.outputPath)
       throw new ProtocolValidationError("Parse output path mismatch.");
-    assertBoolean(result.cached, "parse result.cached");
   } else if (request.operation === "search") {
     assertKeys(
       result,
       [
         "pageCount",
+        "pageNumbers",
         "totalPages",
         "queries",
         "hits",
         "pages",
         "emptyPages",
         "ocrPages",
-        "truncatedByCount",
         "cached",
       ],
       [],
       "search result",
     );
-    const maxPages = /** @type {number} */ (
-      /** @type {Record<string, unknown>} */ (request.config).maxPages
-    );
-    const maxResults = /** @type {number} */ (request.maxResults);
+    const processed = validateCoverage(result, request, "search result");
+    const limit = /** @type {{limit: number} | undefined} */ (request.window)?.limit ?? 0;
     const queryCount = /** @type {unknown[]} */ (request.queries).length;
-    assertInteger(result.pageCount, "search result.pageCount", 0, maxPages);
-    assertTotalPages(result, "search result");
     if (!Array.isArray(result.queries) || result.queries.length !== queryCount)
       throw new ProtocolValidationError("search result.queries does not match the request.");
     result.queries.forEach((/** @type {unknown} */ summary, /** @type {number} */ index) => {
       const label = `search result.queries[${index}]`;
       if (!isRecord(summary)) throw new ProtocolValidationError(`${label} must be an object.`);
       assertKeys(summary, ["total", "pages"], [], label);
-      assertInteger(summary.total, `${label}.total`, 0, Number.MAX_SAFE_INTEGER);
-      assertPageList(summary.pages, `${label}.pages`, maxPages);
+      const total = assertInteger(summary.total, `${label}.total`, 0, Number.MAX_SAFE_INTEGER);
+      const pages = assertPageList(
+        summary.pages,
+        `${label}.pages`,
+        Math.min(total, processed.size),
+        processed,
+      );
+      if (total > 0 && pages.length === 0)
+        throw new ProtocolValidationError(`${label}.pages is missing matching pages.`);
     });
-    if (!Array.isArray(result.hits) || result.hits.length > maxResults)
+    if (!Array.isArray(result.hits) || result.hits.length > limit)
       throw new ProtocolValidationError("search result.hits is invalid.");
+    /** @type {Set<number>} */
+    const hitPages = new Set();
     result.hits.forEach((/** @type {unknown} */ hit, /** @type {number} */ index) => {
       if (!isRecord(hit))
         throw new ProtocolValidationError(`search result.hits[${index}] must be an object.`);
       validateHit(hit, `search result.hits[${index}]`, queryCount);
+      const page = /** @type {number} */ (hit.pageNum);
+      if (!processed.has(page))
+        throw new ProtocolValidationError("search result.hits contains an unprocessed page.");
+      hitPages.add(page);
     });
-    if (!Array.isArray(result.pages) || result.pages.length > maxResults)
-      throw new ProtocolValidationError("search result.pages is invalid.");
+    if (!Array.isArray(result.pages) || result.pages.length !== hitPages.size)
+      throw new ProtocolValidationError("search result.pages does not match the hits.");
     result.pages.forEach((/** @type {unknown} */ page, /** @type {number} */ index) => {
       const label = `search result.pages[${index}]`;
       if (!isRecord(page)) throw new ProtocolValidationError(`${label} must be an object.`);
       assertKeys(page, ["pageNum", "width", "height"], [], label);
-      assertInteger(page.pageNum, `${label}.pageNum`, 1, 2 ** 32 - 1);
+      const pageNum = assertInteger(page.pageNum, `${label}.pageNum`, 1, MAX_PAGE_NUMBER);
+      if (!hitPages.delete(pageNum))
+        throw new ProtocolValidationError(`${label}.pageNum does not match a hit page.`);
       assertFinite(page.width, `${label}.width`);
       assertFinite(page.height, `${label}.height`);
     });
-    assertPageList(result.emptyPages, "search result.emptyPages", maxPages);
-    assertPageList(result.ocrPages, "search result.ocrPages", maxPages);
-    assertBoolean(result.truncatedByCount, "search result.truncatedByCount");
-    assertBoolean(result.cached, "search result.cached");
+    assertPageList(result.ocrPages, "search result.ocrPages", processed.size, processed);
   } else {
     assertKeys(result, ["screenshotDir", "screenshots", "totalBytes"], [], "screenshot result");
     if (result.screenshotDir !== request.outputDir)
@@ -408,7 +466,7 @@ export function validateWorkerResponse(value, request) {
         [],
         `screenshot result.screenshots[${index}]`,
       );
-      assertInteger(item.pageNum, "screenshot pageNum", 1, 2 ** 32 - 1);
+      assertInteger(item.pageNum, "screenshot pageNum", 1, MAX_PAGE_NUMBER);
       if (
         !(/** @type {number[]} */ (request.pages).includes(/** @type {number} */ (item.pageNum))) ||
         screenshotPages.has(item.pageNum)
@@ -495,10 +553,9 @@ export async function readSingleFrame(stream, maximum, label) {
   let value;
   try {
     value = JSON.parse(payload.toString("utf8"));
-  } catch (error) {
-    throw new ProtocolValidationError(
-      `${label} contains invalid JSON: ${error instanceof Error ? error.message : String(error)}`,
-    );
+  } catch {
+    // JSON parser diagnostics can quote the request, which may contain a password.
+    throw new ProtocolValidationError(`${label} contains invalid JSON.`);
   }
   return value;
 }

@@ -318,6 +318,12 @@ class NativeExecutorImpl implements NativeExecutor {
     try {
       result = await this.runChild(entry);
     } catch (error) {
+      // Worker crash messages can include the native library's stderr.
+      const password =
+        entry.job.operation === "screenshot" ? entry.job.password : entry.job.config.password;
+      if (password && error instanceof Error && error.message.includes(password)) {
+        error.message = error.message.replaceAll(password, "[redacted]");
+      }
       failure = error;
     }
 
@@ -362,7 +368,7 @@ class NativeExecutorImpl implements NativeExecutor {
     if (entry.signal?.aborted) throw new NativeCancellationError();
     if (Date.now() >= timeoutDeadline) throw new NativeTimeoutError(this.timeoutMs);
     try {
-      await mkdir(entry.job.stagingDir, { recursive: false });
+      await mkdir(entry.job.stagingDir, { recursive: false, mode: 0o700 });
       entry.ownsStaging = true;
       await writeFile(join(entry.job.stagingDir, ".native-job-owner"), String(wireRequest.jobId), {
         flag: "wx",
@@ -452,9 +458,15 @@ class NativeExecutorImpl implements NativeExecutor {
       );
     }
     child.stdout?.resume();
-    child.stderr?.on("data", (chunk: Buffer | Uint8Array) => {
-      stderr = appendTail(stderr, Buffer.from(chunk));
-    });
+    // Native libraries can print escaped or partial credentials. Do not retain
+    // any diagnostic bytes for a password-bearing job.
+    const protectedJob =
+      entry.job.operation === "screenshot" ? entry.job.password : entry.job.config.password;
+    if (protectedJob) child.stderr?.resume();
+    else
+      child.stderr?.on("data", (chunk: Buffer | Uint8Array) => {
+        stderr = appendTail(stderr, Buffer.from(chunk));
+      });
 
     const responsePipe = child.stdio[4];
     const requestPipe = child.stdio[3];

@@ -12,6 +12,7 @@ import {
   NativeTimeoutError,
   createNativeExecutor,
 } from "../extensions/docparser/native-executor.ts";
+import { searchPages } from "../extensions/docparser/search-match.mjs";
 import { registerDocumentSearchTool } from "../extensions/docparser/search-tool.ts";
 import { registerDocumentScreenshotTool } from "../extensions/docparser/screenshot-tool.ts";
 import { registerDocumentParseTool } from "../extensions/docparser/tool.ts";
@@ -23,13 +24,13 @@ import type {
   NativeParseResult,
   NativeScreenshotJob,
   NativeScreenshotResult,
-  NativeSearchHit,
   NativeSearchJob,
   NativeSearchResult,
 } from "../extensions/docparser/types.ts";
 
 type RegisteredTool = {
   name: string;
+  prepareArguments: (args: unknown) => unknown;
   executionMode?: string;
   execute: (...args: any[]) => Promise<any>;
 };
@@ -38,9 +39,9 @@ class FakeExecutor implements NativeExecutor {
   calls: Array<{ job: NativeJob; options?: NativeExecuteOptions }> = [];
   failure?: Error;
   screenshotFailure?: Error;
-  searchResult?: NativeSearchResult;
-  /** Per input file name; an Error fails that document's job. */
-  searchResults = new Map<string, NativeSearchResult | Error>();
+  /** One string per physical page. Exercise the real matcher and hit windows. */
+  searchInputs = new Map<string, string[] | Error>();
+  unknownTotal = false;
   screenshotFiles: Buffer[] = [Buffer.from("png")];
   waitForAbort = false;
 
@@ -67,6 +68,8 @@ class FakeExecutor implements NativeExecutor {
       await writeFile(job.outputPath, `${"preview line\n".repeat(30)}${"x".repeat(3_000)}`);
       return {
         pageCount: 2,
+        pageNumbers: [1, 2],
+        emptyPages: [],
         totalPages: 2,
         outputBytes: (await readFile(job.outputPath)).byteLength,
         outputPath: job.outputPath,
@@ -74,22 +77,26 @@ class FakeExecutor implements NativeExecutor {
       };
     }
     if (job.operation === "search") {
-      const configured = this.searchResults.get(basename(job.inputPath));
-      if (configured instanceof Error) throw configured;
-      return (
-        configured ??
-        this.searchResult ?? {
-          pageCount: 1,
-          totalPages: 1,
-          queries: job.queries.map(() => ({ total: 0, pages: [] })),
-          hits: [],
-          pages: [],
-          emptyPages: [],
-          ocrPages: [],
-          truncatedByCount: false,
-          cached: false,
-        }
-      );
+      const text = this.searchInputs.get(basename(job.inputPath)) ?? ["sample"];
+      if (text instanceof Error) throw text;
+      const selected = job.config.targetPages?.split(",").map(Number);
+      const pages = text
+        .map((line, i) => ({
+          pageNum: i + 1,
+          width: 600,
+          height: 800,
+          textItems: [{ text: line, x: 0, y: 0, width: 500, height: 10 }],
+        }))
+        .filter((page) =>
+          selected ? selected.includes(page.pageNum) : page.pageNum <= job.config.maxPages,
+        );
+      return {
+        ...searchPages(pages, job.queries, job),
+        pageCount: pages.length,
+        pageNumbers: pages.map((page) => page.pageNum),
+        totalPages: this.unknownTotal ? null : text.length,
+        cached: false,
+      };
     }
     if (this.screenshotFailure) throw this.screenshotFailure;
     await mkdir(job.outputDir, { recursive: true });
@@ -205,7 +212,8 @@ test("parse reads a bounded preview and isolates optional screenshot failure as 
   });
   assert.equal(fake.calls.length, 2);
   assert.notEqual(fake.calls[0].job.stagingDir, fake.calls[1].job.stagingDir);
-  assert.match(result.content[0].text, /Preview truncated/);
+  assert.match(result.content[0].text, /Preview shortened\. Use read/);
+  assert.equal(result.details.coverage, "complete");
   assert.match(result.content[0].text, /worker crashed/i);
   assert.equal(result.details.pageCount, 2);
   assert.equal(result.details.screenshotCount, 0);
@@ -215,152 +223,243 @@ test("parse reads a bounded preview and isolates optional screenshot failure as 
   );
 });
 
-function searchHit(index: number, context = ""): NativeSearchHit {
-  return {
-    query: 0,
-    pageNum: index < 100 ? 1 : 2,
-    text: "alpha",
-    before: `${context}before ${index} `,
-    after: ` after${context}`,
-    x: index,
-    y: 0,
-    width: 1,
-    height: 1,
-    source: index < 100 ? "text" : "ocr",
-    ...(index < 100 ? {} : { confidence: 0.5, approximate: true as const }),
-  };
-}
-
-function searchResult(hits: NativeSearchHit[]): NativeSearchResult {
-  return {
-    pageCount: 3,
-    totalPages: 412,
-    queries: [
-      { total: 250, pages: [1, 2] },
-      { total: 0, pages: [] },
-    ],
-    hits,
-    pages: [
-      { pageNum: 1, width: 600, height: 800 },
-      { pageNum: 2, width: 600, height: 800 },
-    ],
-    emptyPages: [3],
-    ocrPages: [2],
-    truncatedByCount: true,
-    cached: true,
-  };
-}
-
-test("search shows the model per-query totals, coverage gaps, and every returned hit", async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "tools-search-summary-"));
+test("optional screenshot cancellation keeps coverage and the saved text", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "tools-optional-cancel-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const input = join(directory, "input.pdf");
-  await writeFile(input, "%PDF-1.4\n");
+  const path = join(directory, "input.pdf");
+  await writeFile(path, "fixture");
   const fake = new FakeExecutor();
-  fake.searchResult = searchResult(Array.from({ length: 200 }, (_, index) => searchHit(index)));
-  const result = await execute(captureTools(fake).get("document_search")!, {
-    path: input,
-    queries: ["alpha", "beta"],
-    maxResults: 200,
+  fake.screenshotFailure = new NativeCancellationError();
+  const result = await execute(captureTools(fake).get("document_parse")!, {
+    path,
+    screenshotPages: "1",
   });
-  const job = fake.calls[0].job as NativeSearchJob;
-  assert.deepEqual(
-    [job.queries, job.match, job.caseSensitive, job.fuzzy],
-    [["alpha", "beta"], "glob", false, false],
-  );
-  const text: string = result.content[0].text;
-  assert.match(text, /Pages searched: 3 of 412 \(page text reused from cache\)/);
-  assert.match(text, /Note: Searched the first 3 of 412 pages \(maxPages limit\)/);
-  assert.match(text, /\[1\] "alpha": 250 matches on 2 pages: 1-2/);
-  assert.match(text, /\[2\] "beta": no matches/);
-  assert.match(text, /Hint: glob matches whole words only; add \* .*e\.g\. "beta\*"/);
-  assert.match(text, /Hint: OCR text may contain misread letters; .*fuzzy: true/);
-  assert.match(text, /Pages without extractable text: 3; .*OCR recognized no text/);
-  assert.match(text, /Returned 200 of 250 matches/);
-  assert.match(text, /^Page 2 \(600\.0×800\.0\):$/m);
-  assert.match(text, /^ {2}\[1\] 150\.0,0\.0 1\.0×1\.0 ocr 0\.50 ~ \| before 150 ⟦alpha⟧ after$/m);
-  assert.equal(text.match(/^ {2}\[1\] \d/gm)?.length, 200);
-  assert.equal(result.details.outputTruncated, false);
+  t.after(() => rm(result.details.outputDir, { recursive: true, force: true }));
+  assert.equal(result.details.coverage, "complete");
+  assert.match(result.content[0].text, /cancelled/i);
+  assert.match(await readFile(result.details.outputPath, "utf8"), /^preview line/);
 });
 
-test("search caps the hit list it shows the model and says so", async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "tools-search-bounds-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const input = join(directory, "input.pdf");
-  await writeFile(input, "%PDF-1.4\n");
-  const fake = new FakeExecutor();
-  const context = "контекст ".repeat(20);
-  fake.searchResult = searchResult(
-    Array.from({ length: 200 }, (_, index) => searchHit(index, context)),
-  );
-  const result = await execute(captureTools(fake).get("document_search")!, {
-    path: input,
-    queries: ["alpha", "beta"],
-    maxResults: 200,
-  });
-  assert.equal(result.details.documents[0].hits.length, 200);
-  assert.equal(result.details.outputTruncated, true);
-  assert.match(result.content[0].text, /Hit list truncated at 48 KiB/);
-  assert.ok(Buffer.byteLength(result.content[0].text) < 52 * 1024);
+test("protected requests fail before Pi can include the password in validation errors", () => {
+  for (const tool of captureTools(new FakeExecutor()).values()) {
+    const args = {
+      path: "a.pdf",
+      password: "secret-phrase",
+      ...(tool.name === "document_search" ? { queries: ["alpha"] } : {}),
+    };
+    for (const invalid of [{ targetPages: "1" }, { dpi: 999 }]) {
+      assert.throws(
+        () => tool.prepareArguments({ ...args, ...invalid }),
+        (error: unknown) => {
+          assert.ok(error instanceof Error);
+          assert.doesNotMatch(error.message, /secret-phrase/);
+          if ("targetPages" in invalid) assert.match(error.message, /Use pages/);
+          return true;
+        },
+      );
+    }
+  }
 });
 
-test("a folder path searches every supported document, shares maxResults, and skips failures", async (t) => {
+test("search distinguishes omitted, selected, missing and unreadable pages from absence", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "tools-coverage-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "input.pdf");
+  await writeFile(path, "fixture");
+  const fake = new FakeExecutor();
+  fake.searchInputs.set("input.pdf", ["alpha alpha", "", "alpha", "beta"]);
+  const tool = captureTools(fake).get("document_search")!;
+  const search = (params: Record<string, unknown>) =>
+    execute(tool, { path, queries: ["alpha", "beta"], ocr: "off", ...params });
+
+  const partial = await search({ maxPages: 2 });
+  assert.equal(partial.details.coverage, "partial");
+  assert.match(partial.content[0].text, /no matches in searchable text/);
+  assert.match(partial.content[0].text, /pages="3-4"/);
+  assert.match(partial.content[0].text, /OCR was off/);
+  assert.deepEqual(partial.details.documents[0].emptyPages, [2]);
+  const selected = await search({ pages: "1,3", maxPages: 2, output: "summary" });
+  assert.equal(selected.details.coverage, "complete");
+  assert.deepEqual(selected.details.documents[0].queries[0], { total: 3, pages: [1, 3] });
+  assert.match(selected.content[0].text, /3 matches on pp. 1, 3/);
+  assert.doesNotMatch(selected.content[0].text, /⟦|Hits|offset=|truncated/);
+  assert.equal(selected.details.nextOffset, undefined);
+  assert.deepEqual(selected.details.documents[0].hits, []);
+  assert.deepEqual(selected.details.documents[0].pages, []);
+  const missing = await search({ pages: "3,8" });
+  assert.deepEqual(missing.details.documents[0].missingPages, [8]);
+  assert.equal(missing.details.coverage, "partial");
+  const empty = await search({ pages: "2" });
+  assert.match(empty.content[0].text, /Coverage: unavailable/);
+  assert.doesNotMatch(empty.content[0].text, /no matches/i);
+  fake.unknownTotal = true;
+  assert.equal((await search({ maxPages: 1 })).details.coverage, "partial");
+  assert.equal((await search({ pages: "1" })).details.coverage, "complete");
+});
+
+test("folder hits follow the same stream across queries, files and changed window sizes", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "tools-search-folder-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   await mkdir(join(directory, "sub"));
-  for (const name of ["a.pdf", "c.pdf", "sub/b.docx", ".hidden.pdf", "~$lock.docx", "notes.txt"])
-    await writeFile(join(directory, name), "%PDF-1.4\n");
-  const document = (pages: number[], totals: number[], hits: NativeSearchHit[]) => ({
-    pageCount: 2,
-    totalPages: 2,
-    queries: totals.map((total) => ({ total, pages: total > 0 ? pages : [] })),
-    hits,
-    pages: pages.map((pageNum) => ({ pageNum, width: 600, height: 800 })),
-    emptyPages: [],
-    ocrPages: [],
-    truncatedByCount: false,
-    cached: false,
-  });
+  for (const name of ["a.pdf", "sub/b.docx", "c.pdf", ".hidden.pdf", "~$lock.docx", "notes.txt"])
+    await writeFile(join(directory, name), "fixture");
   const fake = new FakeExecutor();
-  fake.searchResults.set(
-    "a.pdf",
-    document(
-      [1],
-      [3, 0],
-      [0, 1, 2].map((index) => ({ ...searchHit(index), pageNum: 1 })),
-    ),
+  fake.searchInputs.set("a.pdf", ["alpha beta alpha", "alpha"]);
+  fake.searchInputs.set("b.docx", ["alpha", "alpha"]);
+  fake.searchInputs.set("c.pdf", new Error("LibreOffice is not installed"));
+  const tool = captureTools(fake).get("document_search")!;
+  const search = (params: Record<string, unknown>) =>
+    execute(tool, { path: directory, queries: ["alpha", "beta"], ...params });
+  const summary = await search({ output: "summary" });
+  assert.deepEqual(summary.details.querySummaries, [
+    { total: 5, documents: 2 },
+    { total: 1, documents: 1 },
+  ]);
+  assert.equal(summary.details.coverage, "partial");
+  assert.equal(summary.details.documents.length, 3);
+  assert.match(summary.content[0].text, /Skipped .*c.pdf: LibreOffice/);
+  assert.doesNotMatch(summary.content[0].text, /⟦|offset=|0 of /);
+  const hits = (result: { content: { text: string }[] }) =>
+    result.content[0].text.split("\n").filter((line) => /^\d+\. /.test(line));
+  const all = await search({});
+  assert.deepEqual(all.details.querySummaries, summary.details.querySummaries);
+  assert.deepEqual(
+    all.details.documents[0].hits.map((h: { ordinal: number }) => h.ordinal),
+    [1, 2, 4, 6],
   );
-  fake.searchResults.set(
-    "c.pdf",
-    document([2], [0, 1], [{ ...searchHit(5), query: 1, pageNum: 2 }]),
+  assert.deepEqual(
+    all.details.documents[2].hits.map((h: { ordinal: number }) => h.ordinal),
+    [3, 5],
   );
-  fake.searchResults.set("b.docx", new Error("LibreOffice is not installed"));
+  const first = await search({ limit: 2 });
+  const second = await search({ offset: first.details.nextOffset, limit: 3 });
+  const third = await search({ offset: second.details.nextOffset, limit: 1 });
+  assert.deepEqual([...hits(first), ...hits(second), ...hits(third)], hits(all));
+  assert.equal(third.details.nextOffset, null);
+  assert.match((await search({ offset: 6 })).content[0].text, /No more hits/);
+  fake.failure = new Error("permission denied");
+  await assert.rejects(
+    search({ output: "summary" }),
+    /Coverage: unavailable[\s\S]+permission denied/,
+  );
+});
 
-  const result = await execute(captureTools(fake).get("document_search")!, {
-    path: directory,
-    queries: ["alpha", "beta"],
-    maxResults: 2,
-  });
-  assert.deepEqual(
-    fake.calls.map((call) => (call.job as NativeSearchJob).inputPath.slice(directory.length + 1)),
-    ["a.pdf", "c.pdf", join("sub", "b.docx")],
-  );
-  const text: string = result.content[0].text;
-  assert.match(text, /Documents searched: 2 of 3 \(1 skipped\)/);
-  assert.match(text, /\[1\] "alpha": 3 matches in 1 document$/m);
-  assert.match(text, /\[2\] "beta": 1 match in 1 document$/m);
-  assert.match(text, /^ {2}a\.pdf: \[1\] 3 on pages 1$/m);
-  assert.match(text, /^ {2}c\.pdf: \[2\] 1 on pages 2$/m);
-  assert.match(text, /Skipped documents:\n {2}sub.b\.docx: LibreOffice is not installed/);
-  assert.match(text, /Returned 2 of 4 matches/);
-  assert.match(text, /^== a\.pdf\nPage 1 /m);
-  assert.match(text, /^== c\.pdf\nPage 2 /m);
-  assert.deepEqual(
-    result.details.documents.map((entry: { hits?: unknown[]; error?: string }) =>
-      entry.error ? "skipped" : entry.hits?.length,
+test("folder coverage counts selected pages and preserves the original folder for a continuation", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "tools-folder-scope-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cwd = join(root, process.platform === "win32" ? "docs" : "docs ");
+  await mkdir(cwd);
+  const fake = new FakeExecutor();
+  for (const name of ["a.pdf", "b.pdf"]) {
+    await writeFile(join(cwd, name), "fixture");
+    fake.searchInputs.set(name, ["alpha", "beta", "alpha"]);
+  }
+  const tool = captureTools(fake).get("document_search")!;
+  const request = { path: ".", queries: ["alpha"], pages: "1,3", offset: 1, limit: 2 };
+  const page = await tool.execute("call", request, undefined, undefined, { cwd });
+  assert.match(page.content[0].text, /complete .*4\/4 selected/);
+  assert.equal(page.details.returned, 2);
+  fake.searchInputs.set("b.pdf", ["alpha"]);
+  const partial = await tool.execute("call", request, undefined, undefined, { cwd });
+  assert.match(partial.content[0].text, /partial .*3\/4 selected/);
+  await assert.rejects(
+    tool.execute(
+      "call",
+      request,
+      undefined,
+      (update: { content: { text: string }[] }) => {
+        if (update.content[0].text.startsWith("Reading excerpts")) fake.unknownTotal = true;
+      },
+      { cwd },
     ),
-    [1, 1, "skipped"],
+    /Restart with offset=0/,
   );
+});
+
+test("a partial search provides a usable continuation even above the default budget", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "tools-continuation-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "book.pdf");
+  await writeFile(path, "fixture");
+  const fake = new FakeExecutor();
+  fake.searchInputs.set(
+    "book.pdf",
+    Array.from({ length: 650 }, (_, i) => (i % 2 === 0 ? "a" : "b")),
+  );
+  const result = await execute(captureTools(fake).get("document_search")!, {
+    path,
+    queries: ["a"],
+    maxPages: 300,
+    output: "summary",
+  });
+  assert.equal(result.details.listsTruncated, true);
+  assert.match(result.content[0].text, /90 more ranges/);
+  assert.match(result.content[0].text, /pages="301-600" and maxPages=300/);
+  assert.equal(result.details.documents[0].queries[0].pages.at(-1), 299);
+});
+
+test("a byte-limited search continues from the first unseen whole excerpt", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "tools-search-bounds-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "input.pdf");
+  await writeFile(path, "fixture");
+  const fake = new FakeExecutor();
+  fake.searchInputs.set(
+    "input.pdf",
+    Array.from({ length: 200 }, () => `${"слово ".repeat(20)}ключ ${"слово ".repeat(20)}`),
+  );
+  const tool = captureTools(fake).get("document_search")!;
+  const params = { path, queries: ["ключ"], limit: 200, maxPages: 200 };
+  const page = await execute(tool, params);
+  const count = page.details.returned;
+  assert.ok(count > 0 && count < 200);
+  assert.equal(page.details.nextOffset, count);
+  assert.equal(page.details.outputTruncated, true);
+  assert.equal(page.details.coverage, "complete");
+  assert.equal(page.details.documents[0].hits.length, count);
+  assert.equal(page.content[0].text.match(/⟦ключ⟧/gu)?.length, count);
+  assert.ok(Buffer.byteLength(page.content[0].text) < 52 * 1024);
+  const next = await execute(tool, { ...params, offset: count });
+  assert.equal(next.details.documents[0].hits[0].pageNum, count + 1);
+});
+
+test("exact preserves punctuation, case, and the original control characters in details", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "tools-exact-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "input.pdf");
+  await writeFile(path, "fixture");
+  const fake = new FakeExecutor();
+  fake.searchInputs.set("input.pdf", ["ab-123 AB123 AB-123\tC++"]);
+  const tool = captureTools(fake).get("document_search")!;
+  const result = await execute(tool, { path, match: "exact", queries: ["AB-123", "AB-123\tC++"] });
+  assert.deepEqual(result.details.querySummaries, [
+    { total: 1, documents: 1 },
+    { total: 1, documents: 1 },
+  ]);
+  assert.match(result.content[0].text, /⟦AB-123\\tC\+\+⟧/);
+  assert.equal(result.details.documents[0].hits[1].text, "AB-123\tC++");
+});
+
+test("invalid search requests give corrective errors before native work", async () => {
+  const fake = new FakeExecutor();
+  const tools = captureTools(fake);
+  const tool = tools.get("document_search")!;
+  const search = (args: Record<string, unknown>) =>
+    execute(tool, { path: "assets/diagnostic.pdf", queries: ["alpha"], ...args });
+  await assert.rejects(search({ output: "summary", offset: 0 }), /summary.*offset/);
+  await assert.rejects(search({ output: "summary", limit: 1 }), /summary.*limit/);
+  await assert.rejects(search({ match: "exact", fuzzy: true }), /glob/);
+  for (const offset of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1])
+    await assert.rejects(search({ offset }), /offset/);
+  for (const limit of [0, 201, 1.5]) await assert.rejects(search({ limit }), /limit/);
+  await assert.rejects(search({ maxResults: 1 }), /maxResults.*limit/);
+  for (const name of ["document_search", "document_parse"]) {
+    await assert.rejects(
+      execute(tools.get(name)!, { path: "assets/diagnostic.pdf", targetPages: "1" }),
+      /targetPages.*pages/,
+    );
+  }
+  assert.equal(fake.calls.length, 0);
 });
 
 test("screenshots inline only small PNGs and retain paths plus warnings for omitted files", async (t) => {
@@ -369,7 +468,7 @@ test("screenshots inline only small PNGs and retain paths plus warnings for omit
   const input = join(directory, "input.pdf");
   await writeFile(input, "%PDF-1.4\n");
   const fake = new FakeExecutor();
-  fake.screenshotFiles = [Buffer.from("small"), Buffer.alloc(3 * 1024 * 1024 + 1)];
+  fake.screenshotFiles = [Buffer.alloc(3 * 1024 * 1024 + 1), Buffer.from("small")];
   const result = await execute(captureTools(fake).get("document_screenshot")!, {
     path: input,
     pages: "1,2",
@@ -377,8 +476,12 @@ test("screenshots inline only small PNGs and retain paths plus warnings for omit
   assert.equal(result.content.filter((item: { type: string }) => item.type === "image").length, 1);
   assert.equal(result.details.screenshots.length, 2);
   assert.equal(result.details.warnings.length, 1);
-  assert.match(result.content[0].text, /was not inlined/);
-  assert.match(result.content[0].text, /page_2\.png/);
+  assert.deepEqual(
+    result.details.screenshots.map((shot: { inlineIndex: number | null }) => shot.inlineIndex),
+    [null, 1],
+  );
+  assert.match(result.content[0].text, /p\.1 .*saved only.*page_1\.png/);
+  assert.match(result.content[0].text, /p\.2 .*inline image 1.*page_2\.png/);
 });
 
 test("active cancellation stays classified and removes the failed parse temp directory", async (t) => {

@@ -3,13 +3,11 @@
 /**
  * Keyword search over parsed pages.
  *
- * Each page becomes one display stream: text items in parser order, joined
- * with a space on the same row, glued when the gap is narrower than a space,
- * and joined with a line break otherwise. Line-break hyphenation is removed.
- * Every display code unit maps back to its text item and offset, so a match
- * resolves to word boxes (native text) or a proportional slice of the item
- * (OCR lines). Glob and substring queries run on a folded copy of the stream
- * (case, ё/е, diacritics, compatibility forms, dashes, quotes).
+ * Geometry determines the separators between items in reading order. Exact
+ * searches preserve literal item text; other modes use a reconstructed
+ * display with whitespace and line-break hyphenation repaired. Glob and
+ * substring search a folded copy of that display. For detailed hits, code
+ * units map back to item offsets to recover their boxes.
  */
 
 /**
@@ -17,15 +15,16 @@
  * @typedef {SearchRect & { text: string }} SearchWord
  * @typedef {SearchWord & { confidence?: number, rotation?: number, words?: SearchWord[] }} SearchItem
  * @typedef {{ pageNum: number, width: number, height: number, textItems: SearchItem[] }} SearchPage
- * @typedef {"glob" | "substring" | "regex"} SearchMatchMode
+ * @typedef {"glob" | "substring" | "exact" | "regex"} SearchMatchMode
  * @typedef {{ match: SearchMatchMode, caseSensitive: boolean, fuzzy: boolean }} SearchOptions
+ * @typedef {{ offset: number, limit: number }} HitWindow
  * @typedef {{ pattern?: RegExp, literal?: string }} FuzzyToken
  * @typedef {{ regex: RegExp, folded: boolean, fuzzyTokens?: FuzzyToken[] }} CompiledQuery
  * @typedef {{ start: number, end: number, fuzzy: boolean }} DisplayRange
  * @typedef {{ text: string, starts: Int32Array, ends: Int32Array }} FoldedStream
  */
 
-export const SEARCH_MATCH_MODES = /** @type {const} */ (["glob", "substring", "regex"]);
+export const SEARCH_MATCH_MODES = /** @type {const} */ (["glob", "substring", "exact", "regex"]);
 
 const CONTEXT_CHARS = 80;
 const MATCH_TEXT_MAX_CHARS = 200;
@@ -199,6 +198,13 @@ export function compileSearchQuery(query, options) {
       );
     }
   }
+  if (options.match === "exact") {
+    if (!query.trim()) throw new Error("Search query must not be blank.");
+    return {
+      regex: new RegExp(escapeRegex(query), options.caseSensitive ? "gu" : "giu"),
+      folded: false,
+    };
+  }
   const folded = foldText(query, options.caseSensitive).trim();
   if (options.match === "substring") {
     if (!folded) throw new Error("Search query must not be blank.");
@@ -357,35 +363,42 @@ function itemRangeBox(item, from, to) {
   };
 }
 
-/** @param {string} text @param {FuzzyToken[]} tokens @returns {Array<{start: number, end: number}>} */
-function fuzzyTokenRanges(text, tokens) {
-  const words = [...text.matchAll(/[\p{L}\p{N}]+/gu)];
-  /** @type {Array<{start: number, end: number}>} */
-  const ranges = [];
-  for (let index = 0; index + tokens.length <= words.length; ) {
+/** @param {string} text @param {FuzzyToken[]} tokens */
+function* fuzzyTokenRanges(text, tokens) {
+  // Retain only the words in the current candidate phrase.
+  const length = tokens.length;
+  /** @type {RegExpMatchArray[]} */
+  const words = [];
+  let head = 0;
+  let size = 0;
+  for (const word of text.matchAll(/[\p{L}\p{N}]+/gu)) {
+    words[(head + size) % length] = word;
+    size += 1;
+    if (size < length) continue;
     let exact = true;
     let matched = true;
-    for (let offset = 0; offset < tokens.length; offset += 1) {
-      const word = words[index + offset][0];
+    for (let offset = 0; offset < length; offset += 1) {
+      const value = words[(head + offset) % length][0];
       const token = tokens[offset];
       if (token.pattern) {
-        if (!token.pattern.test(word)) matched = false;
-      } else if (word !== token.literal) {
+        if (!token.pattern.test(value)) matched = false;
+      } else if (value !== token.literal) {
         exact = false;
-        if (!isFuzzyWordMatch(word, /** @type {string} */ (token.literal))) matched = false;
+        if (!isFuzzyWordMatch(value, /** @type {string} */ (token.literal))) matched = false;
       }
       if (!matched) break;
     }
     if (matched && !exact) {
-      const last = words[index + tokens.length - 1];
-      ranges.push({
-        start: /** @type {number} */ (words[index].index),
-        end: /** @type {number} */ (last.index) + last[0].length,
-      });
-      index += tokens.length;
-    } else index += 1;
+      yield {
+        start: /** @type {number} */ (words[head].index),
+        end: /** @type {number} */ (word.index) + word[0].length,
+      };
+    }
+    // A phrase rejected for overlapping an exact match must not consume
+    // the beginning of the next possible fuzzy phrase.
+    head = (head + 1) % length;
+    size -= 1;
   }
-  return ranges;
 }
 
 /**
@@ -452,14 +465,25 @@ function readingOrder(items) {
 
 export class PageText {
   /** @param {SearchPage} page */
-  constructor(page) {
+  constructor(page, exact = false, mapItems = true) {
     this.page = page;
+    this.exact = exact;
     /** @type {string[]} */
     const units = [];
     /** @type {number[]} */
     const items = [];
     /** @type {number[]} */
     const offsets = [];
+    /** @param {string} text @param {number} item @param {number} from */
+    const append = (text, item, from) => {
+      units.push(text);
+      if (mapItems) {
+        for (let unit = 0; unit < text.length; unit += 1) {
+          items.push(item);
+          offsets.push(from + unit);
+        }
+      }
+    };
     let pending = 0;
     let softHyphen = false;
     /** @type {SearchItem | undefined} */
@@ -467,6 +491,20 @@ export class PageText {
 
     readingOrder(page.textItems).forEach((index) => {
       const item = page.textItems[index];
+      if (exact) {
+        if (!item.text) return;
+        if (
+          previous &&
+          !WHITESPACE.test(previous.text.at(-1) ?? "") &&
+          !WHITESPACE.test(item.text[0])
+        ) {
+          const separator = itemSeparator(previous, item);
+          if (separator) append(separator === 2 ? "\n" : " ", -1, -1);
+        }
+        append(item.text, index, 0);
+        previous = item;
+        return;
+      }
       const first = firstVisibleChar(item.text);
       if (first === undefined) return;
       if (previous) {
@@ -502,18 +540,10 @@ export class PageText {
           if (char === "\u00AD") softHyphen = true;
           continue;
         }
-        if (pending && units.length > 0) {
-          units.push(pending === 2 ? "\n" : " ");
-          items.push(-1);
-          offsets.push(-1);
-        }
+        if (pending && units.length > 0) append(pending === 2 ? "\n" : " ", -1, -1);
         pending = 0;
         softHyphen = false;
-        for (let unit = 0; unit < char.length; unit += 1) {
-          units.push(char[unit]);
-          items.push(index);
-          offsets.push(at + unit);
-        }
+        for (let unit = 0; unit < char.length; unit += 1) append(char[unit], index, at + unit);
       }
       previous = item;
     });
@@ -558,41 +588,58 @@ export class PageText {
   }
 
   /**
-   * Returns non-overlapping display ranges in stream order.
+   * Yields ranges in stream order without retaining earlier matches.
    * @param {CompiledQuery} query
    * @param {boolean} caseSensitive
-   * @returns {DisplayRange[]}
+   * @returns {Generator<DisplayRange, void>}
    */
-  find(query, caseSensitive) {
+  *find(query, caseSensitive) {
     const stream = query.folded ? this.folded(caseSensitive) : undefined;
     const text = stream ? stream.text : this.display;
-    /** @type {DisplayRange[]} */
-    const ranges = [];
-    /** @param {number} start @param {number} end @param {boolean} fuzzy */
-    const add = (start, end, fuzzy) => {
-      const range = this.toDisplay(stream, start, end);
-      if (range) ranges.push({ ...range, fuzzy });
-    };
-    const regex = query.regex;
-    regex.lastIndex = 0;
-    for (let match = regex.exec(text); match; match = regex.exec(text)) {
-      if (match[0].length === 0) {
-        const code = text.codePointAt(regex.lastIndex) ?? 0;
-        regex.lastIndex += code > 0xffff ? 2 : 1;
-        continue;
-      }
-      add(match.index, match.index + match[0].length, false);
+    const exact = this.patternRanges(text, query.regex, stream);
+    if (!query.fuzzyTokens) {
+      yield* exact;
+      return;
     }
-    if (!query.fuzzyTokens) return ranges;
 
-    const exact = ranges.slice();
+    let next = exact.next();
+    let acceptedEnd = 0;
     for (const range of fuzzyTokenRanges(text, query.fuzzyTokens)) {
       const display = this.toDisplay(stream, range.start, range.end);
-      if (!display) continue;
-      if (exact.some((hit) => hit.start < display.end && display.start < hit.end)) continue;
-      ranges.push({ ...display, fuzzy: true });
+      if (!display || display.start < acceptedEnd) continue;
+      while (!next.done && next.value.end <= display.start) {
+        acceptedEnd = next.value.end;
+        yield next.value;
+        next = exact.next();
+      }
+      if (next.done || display.end <= next.value.start) {
+        acceptedEnd = display.end;
+        yield { ...display, fuzzy: true };
+      }
     }
-    return ranges.sort((a, b) => a.start - b.start);
+    while (!next.done) {
+      yield next.value;
+      next = exact.next();
+    }
+  }
+
+  /** @param {string} text @param {RegExp} regex @param {FoldedStream | undefined} stream */
+  *patternRanges(text, regex, stream) {
+    const cursor = new RegExp(regex);
+    for (let match = cursor.exec(text); match; match = cursor.exec(text)) {
+      if (!match[0]) {
+        cursor.lastIndex += (text.codePointAt(cursor.lastIndex) ?? 0) > 0xffff ? 2 : 1;
+        continue;
+      }
+      const start = match.index;
+      const end = cursor.lastIndex;
+      const range = this.exact ? { start, end } : this.toDisplay(stream, start, end);
+      if (!range) continue;
+      // One source character can produce several folded characters (ﬀ → ff).
+      // Resume at the next source span, not partway through that expansion.
+      if (stream) while (stream.starts[cursor.lastIndex] < range.end) cursor.lastIndex++;
+      yield { ...range, fuzzy: false };
+    }
   }
 
   /**
@@ -649,16 +696,22 @@ export class PageText {
     const box = roundedRect(/** @type {SearchRect} */ (bounds));
 
     const display = this.display;
-    const flat = (/** @type {string} */ value) => value.replace(/\n/gu, " ");
-    let text = display.slice(range.start, range.end);
-    if (text.length > MATCH_TEXT_MAX_CHARS) text = `${text.slice(0, MATCH_TEXT_MAX_CHARS)}…`;
-    const beforeStart = Math.max(0, range.start - CONTEXT_CHARS);
+    const excerpt = (/** @type {string} */ value) =>
+      this.exact ? value : value.replace(/\n/gu, " ");
+    // Move an excerpt boundary inwards if it would split a surrogate pair.
+    const splitsPair = (/** @type {number} */ i) => (display.codePointAt(i - 1) ?? 0) > 0xffff;
+    let textEnd = Math.min(range.end, range.start + MATCH_TEXT_MAX_CHARS);
+    if (splitsPair(textEnd)) textEnd--;
+    const text = display.slice(range.start, textEnd) + (textEnd < range.end ? "…" : "");
+    let beforeStart = Math.max(0, range.start - CONTEXT_CHARS);
+    if (splitsPair(beforeStart)) beforeStart++;
     let before = display.slice(beforeStart, range.start);
     if (beforeStart > 0) {
       const cut = before.search(/\s/u);
       before = `…${cut >= 0 ? before.slice(cut + 1) : before}`;
     }
-    const afterEnd = Math.min(display.length, range.end + CONTEXT_CHARS);
+    let afterEnd = Math.min(display.length, range.end + CONTEXT_CHARS);
+    if (splitsPair(afterEnd)) afterEnd--;
     let after = display.slice(range.end, afterEnd);
     if (afterEnd < display.length) {
       const cut = after.search(/\s\S*$/u);
@@ -669,9 +722,9 @@ export class PageText {
     const hit = {
       query,
       pageNum: this.page.pageNum,
-      text: flat(text),
-      before: flat(before),
-      after: flat(after),
+      text: excerpt(text),
+      before: excerpt(before),
+      after: excerpt(after),
       ...box,
       source: confidence === undefined ? "text" : "ocr",
     };
@@ -684,100 +737,161 @@ export class PageText {
 }
 
 /**
- * Splits `limit` across queries so frequent queries cannot crowd out rare ones.
- * @param {number[]} available
+ * Selects a slice of the round-robin stream without visiting skipped hits.
+ * @param {number[]} counts
+ * @param {number} offset
  * @param {number} limit
  */
-export function fairShare(available, limit) {
-  const allocation = available.map(() => 0);
-  let remaining = limit;
-  let active = available.map((_, index) => index).filter((index) => available[index] > 0);
-  while (remaining > 0 && active.length > 0) {
-    const share = Math.max(1, Math.floor(remaining / active.length));
-    for (const index of active) {
-      const granted = Math.min(share, available[index] - allocation[index], remaining);
-      allocation[index] += granted;
-      remaining -= granted;
-      if (remaining === 0) break;
+export function roundRobinWindow(counts, offset, limit) {
+  let round = 0;
+  let last = 0;
+  for (const count of counts) last = Math.max(last, count);
+  last = Math.min(last, offset);
+  // A full round prefix of length r contains min(r, count) hits per group.
+  while (round < last) {
+    const middle = round + Math.ceil((last - round) / 2);
+    let prefix = 0;
+    for (const count of counts) {
+      prefix += Math.min(middle, count);
+      if (prefix > offset) break;
     }
-    active = active.filter((index) => allocation[index] < available[index]);
+    if (prefix <= offset) round = middle;
+    else last = middle - 1;
   }
-  return allocation;
+
+  let prefix = 0;
+  const skipped = counts.map((count) => {
+    const before = Math.min(count, round);
+    prefix += before;
+    return before;
+  });
+  /** @type {number[]} */
+  const order = [];
+  /** @type {number[]} */
+  const active = [];
+  let start = 0;
+  counts.forEach((count, index) => {
+    if (count <= round) return;
+    active.push(index);
+    if (prefix < offset) {
+      skipped[index] += 1;
+      prefix += 1;
+      start += 1;
+    }
+  });
+
+  while (order.length < limit && active.length > 0) {
+    for (let index = start; index < active.length && order.length < limit; index += 1) {
+      order.push(active[index]);
+    }
+    if (order.length === limit) break;
+    round += 1;
+    let next = 0;
+    for (const index of active) {
+      if (counts[index] > round) active[next++] = index;
+    }
+    active.length = next;
+    start = 0;
+  }
+  return { skipped, order };
 }
 
 /**
- * Searches every page for every query. Totals and page lists are complete;
- * detailed hits are bounded by `maxResults` and shared fairly between queries.
+ * Counts every match, and builds details only for the requested window.
  * @param {SearchPage[]} pages
  * @param {string[]} queries
- * @param {SearchOptions & { maxResults: number }} options
+ * @param {SearchOptions & { window?: HitWindow }} options
  */
 export function searchPages(pages, queries, options) {
+  const { window, caseSensitive } = options;
+  const exact = options.match === "exact";
   const compiled = queries.map((query) => compileSearchQuery(query, options));
   const summaries = queries.map(() => ({ total: 0, pages: /** @type {number[]} */ ([]) }));
-  /** @type {Array<Array<DisplayRange & { page: number }>>} */
-  const kept = queries.map(() => []);
+  /** @type {Array<Array<{pageIndex: number, count: number}>> | undefined} */
+  const matchesByPage = window?.limit ? queries.map(() => []) : undefined;
   /** @type {number[]} */
   const emptyPages = [];
   /** @type {number[]} */
   const ocrPages = [];
 
+  if (pages.some((page, index) => index > 0 && page.pageNum < pages[index - 1].pageNum)) {
+    pages = pages.slice().sort((a, b) => a.pageNum - b.pageNum);
+  }
   pages.forEach((page, pageIndex) => {
     if (page.textItems.some((item) => item.confidence !== undefined)) ocrPages.push(page.pageNum);
-    const text = new PageText(page);
-    if (!text.display) {
+    const text = new PageText(page, exact, false);
+    if (exact ? !/\S/u.test(text.display) : !text.display) {
       emptyPages.push(page.pageNum);
       return;
     }
     compiled.forEach((query, queryIndex) => {
-      const ranges = text.find(query, options.caseSensitive);
-      if (ranges.length === 0) return;
+      let count = 0;
+      const ranges = text.find(query, caseSensitive);
+      while (!ranges.next().done) count += 1;
+      if (count === 0) return;
       const summary = summaries[queryIndex];
-      summary.total += ranges.length;
+      summary.total += count;
       summary.pages.push(page.pageNum);
-      const bucket = kept[queryIndex];
-      for (const range of ranges) {
-        if (bucket.length >= options.maxResults) break;
-        bucket.push({ ...range, page: pageIndex });
-      }
+      matchesByPage?.[queryIndex].push({ pageIndex, count });
     });
   });
-
-  const allocation = fairShare(
-    kept.map((bucket) => bucket.length),
-    options.maxResults,
-  );
-  const selected = kept
-    .flatMap((bucket, query) =>
-      bucket.slice(0, allocation[query]).map((ref) => ({ ...ref, query })),
-    )
-    .sort((a, b) => a.page - b.page || a.start - b.start || a.query - b.query);
 
   /** @type {import("./types.ts").NativeSearchHit[]} */
   const hits = [];
   /** @type {Array<{pageNum: number, width: number, height: number}>} */
   const pageSizes = [];
-  /** @type {PageText | undefined} */
-  let current;
-  for (const ref of selected) {
-    if (current?.page !== pages[ref.page]) {
-      const page = pages[ref.page];
-      current = new PageText(page);
-      pageSizes.push({
-        pageNum: page.pageNum,
-        width: round(page.width),
-        height: round(page.height),
-      });
+  if (window && matchesByPage) {
+    const { skipped, order } = roundRobinWindow(
+      summaries.map((summary) => summary.total),
+      window.offset,
+      window.limit,
+    );
+    const slots = queries.map(() => /** @type {number[]} */ ([]));
+    order.forEach((query, slot) => slots[query].push(slot));
+    /** @type {Array<{pageIndex: number, query: number, skip: number, first: number, take: number}>} */
+    const selected = [];
+    slots.forEach((positions, query) => {
+      let skip = skipped[query];
+      let first = 0;
+      for (const { pageIndex, count } of matchesByPage[query]) {
+        if (first === positions.length) break;
+        if (skip >= count) {
+          skip -= count;
+          continue;
+        }
+        const take = Math.min(count - skip, positions.length - first);
+        selected.push({ pageIndex, query, skip, first, take });
+        first += take;
+        skip = 0;
+      }
+    });
+
+    // Visit each selected page once, but place hits in their round-robin slots.
+    selected.sort((a, b) => a.pageIndex - b.pageIndex);
+    /** @type {PageText | undefined} */
+    let current;
+    for (const { pageIndex, query, skip, first, take } of selected) {
+      const page = pages[pageIndex];
+      if (current?.page !== page) {
+        current = new PageText(page, exact);
+        pageSizes.push({
+          pageNum: page.pageNum,
+          width: round(page.width),
+          height: round(page.height),
+        });
+      }
+      let remaining = skip;
+      let slot = first;
+      for (const range of current.find(compiled[query], caseSensitive)) {
+        if (remaining > 0) {
+          remaining -= 1;
+          continue;
+        }
+        hits[slots[query][slot++]] = current.hit(range, query);
+        if (slot === first + take) break;
+      }
     }
-    hits.push(current.hit(ref, ref.query));
   }
-  const total = summaries.reduce((sum, summary) => sum + summary.total, 0);
-  return {
-    queries: summaries,
-    hits,
-    pages: pageSizes,
-    emptyPages,
-    ocrPages,
-    truncatedByCount: total > hits.length,
-  };
+
+  return { queries: summaries, hits, pages: pageSizes, emptyPages, ocrPages };
 }

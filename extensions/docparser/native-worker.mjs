@@ -16,13 +16,14 @@ import {
 import { loadLiteParse } from "./native-runtime.mjs";
 import { readPageCache, pageCacheKey, writePageCache } from "./page-cache.mjs";
 import { projectDocumentPages, recoverParseText, writeParseOutputFile } from "./parse-output.mjs";
-import { searchPages } from "./search-match.mjs";
+import { compileSearchQuery, searchPages } from "./search-match.mjs";
 import { convertOfficeToPdf } from "./office-conversion.mjs";
 import { applyVisionOcr, VisionOcrError } from "./vision-ocr.mjs";
 
 const PARSED_ARTIFACT_MAX_BYTES = 256 * 1024 * 1024;
 const SCREENSHOT_FILE_MAX_BYTES = 25 * 1024 * 1024;
 const SCREENSHOT_JOB_MAX_BYTES = 64 * 1024 * 1024;
+const MAX_PAGE_NUMBER = 2 ** 32 - 1;
 
 /** @param {string} path @param {string} label */
 async function requireAbsent(path, label) {
@@ -136,13 +137,12 @@ async function countPages(liteparse, inputPath, password, lastKnownPage) {
         targetPages: String(pageNum),
         password,
       }).parse(inputPath)
-    ).pages.length > 0;
+    ).pages.some((page) => page.pageNum === pageNum);
   let low = lastKnownPage;
-  let high = Math.max(1, lastKnownPage * 2);
-  while (await exists(high)) {
+  let high = Math.min(MAX_PAGE_NUMBER, Math.max(1, low * 2));
+  while (high > low && (await exists(high))) {
     low = high;
-    high *= 2;
-    if (high > 2 ** 31) throw new Error("Page count probe did not terminate.");
+    high = Math.min(MAX_PAGE_NUMBER, high * 2);
   }
   while (high - low > 1) {
     const middle = Math.floor((low + high) / 2);
@@ -167,17 +167,16 @@ async function parseDocument(request, liteparse) {
   );
   if (inputPath !== sourceInputPath) config.password = undefined;
   const parseResult = await parseWithConfiguredOcr(request, liteparse, inputPath, config);
+  let lastKnownPage = 0;
+  for (const page of parseResult.pages) lastKnownPage = Math.max(lastKnownPage, page.pageNum);
   const parsed = parseResult.pages.length;
-  // Without targetPages, a short parse ended at the last page.
+  // A short parse from page 1 with no gaps ended at the last page.
   const totalPages =
-    !config.targetPages && parsed < /** @type {number} */ (config.maxPages)
+    !config.targetPages &&
+    parsed === lastKnownPage &&
+    parsed < /** @type {number} */ (config.maxPages)
       ? parsed
-      : await countPages(
-          liteparse,
-          inputPath,
-          config.password,
-          Math.max(0, ...parseResult.pages.map((page) => page.pageNum)),
-        ).catch(() => null);
+      : await countPages(liteparse, inputPath, config.password, lastKnownPage).catch(() => null);
   return { parseResult, totalPages };
 }
 
@@ -188,19 +187,28 @@ async function runParse(request, liteparse) {
   await requireAbsent(outputPath, "Parse output");
   const partialPath = join(stagingDir, `${basename(outputPath)}.partial`);
   const { pages, totalPages, cached } = await loadDocumentPages(request, liteparse);
+  const outputFormat = /** @type {{outputFormat: "text" | "json"}} */ (request.config).outputFormat;
   const metadata = await writeParseOutputFile(
-    { pages, text: pages.map((page) => page.text).join("\n\n") },
-    /** @type {"text" | "json"} */ (
-      /** @type {Record<string, unknown>} */ (request.config).outputFormat
-    ),
+    outputFormat === "json"
+      ? { pages, text: pages.map((page) => page.text).join("\n\n") }
+      : { pages },
+    outputFormat,
     partialPath,
     outputPath,
     PARSED_ARTIFACT_MAX_BYTES,
   );
+  const pageNumbers = [];
+  const emptyPages = [];
+  for (const { pageNum, text } of pages) {
+    pageNumbers.push(pageNum);
+    if (!text.trim()) emptyPages.push(pageNum);
+  }
   await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
   return {
     pageCount: metadata.pageCount,
+    pageNumbers: pageNumbers.sort((a, b) => a - b),
     totalPages,
+    emptyPages: emptyPages.sort((a, b) => a - b),
     outputBytes: metadata.bytes,
     outputPath,
     cached,
@@ -218,7 +226,9 @@ async function loadDocumentPages(request, liteparse) {
   const inputPath = /** @type {string} */ (request.inputPath);
   const config = /** @type {Record<string, unknown>} */ (request.config);
   const cacheKey = () =>
-    config.password ? undefined : pageCacheKey(inputPath, config).catch(() => undefined);
+    config.password !== undefined
+      ? undefined
+      : pageCacheKey(inputPath, config).catch(() => undefined);
   const key = await cacheKey();
   if (key) {
     const cached = await readPageCache(key);
@@ -254,11 +264,14 @@ async function runSearch(request, liteparse) {
       match: /** @type {import("./search-match.mjs").SearchMatchMode} */ (request.match),
       caseSensitive: /** @type {boolean} */ (request.caseSensitive),
       fuzzy: /** @type {boolean} */ (request.fuzzy),
-      maxResults: /** @type {number} */ (request.maxResults),
+      window: /** @type {{offset: number, limit: number} | undefined} */ (request.window),
     };
+    for (const query of queries) compileSearchQuery(query, options);
     const { pages, totalPages, cached } = await loadDocumentPages(request, liteparse);
+    pages.sort((a, b) => a.pageNum - b.pageNum);
     return {
       pageCount: pages.length,
+      pageNumbers: pages.map((page) => page.pageNum),
       totalPages,
       ...searchPages(pages, queries, options),
       cached,
@@ -344,6 +357,22 @@ async function runOperation(request) {
   return runScreenshot(request, liteparse);
 }
 
+/** @param {unknown} error @param {Record<string, unknown>} request */
+function operationErrorMessage(error, request) {
+  let message =
+    (error instanceof Error ? error.message : String(error)) || "Native document operation failed.";
+  const password =
+    request.operation === "screenshot"
+      ? request.password
+      : /** @type {Record<string, unknown>} */ (request.config).password;
+  if (typeof password === "string" && password !== "") {
+    const escaped = JSON.stringify(password).slice(1, -1);
+    message = message.replaceAll(password, "[redacted]");
+    if (escaped !== password) message = message.replaceAll(escaped, "[redacted]");
+  }
+  return message.slice(0, 16 * 1024);
+}
+
 const requestStream = createReadStream("", { fd: 3, autoClose: false });
 const responseStream = createWriteStream("", { fd: 4, autoClose: false });
 let request;
@@ -382,7 +411,6 @@ if (request) {
         () => undefined,
       );
     }
-    const rawMessage = error instanceof Error ? error.message : String(error);
     response = {
       version: PROTOCOL_VERSION,
       operation: request.operation,
@@ -390,7 +418,7 @@ if (request) {
       ok: false,
       error: {
         kind: "ordinary",
-        message: (rawMessage || "Native document operation failed.").slice(0, 16 * 1024),
+        message: operationErrorMessage(error, request),
       },
     };
   }

@@ -1,5 +1,5 @@
 import { constants as fsConstants } from "node:fs";
-import { access, open, readdir, stat } from "node:fs/promises";
+import { access, open, opendir, stat } from "node:fs/promises";
 import { extname, isAbsolute, join, relative, resolve as resolvePath } from "node:path";
 import { homedir } from "node:os";
 
@@ -22,8 +22,14 @@ import type { InputCategory, InputInspection, ScreenshotSelection } from "./type
 const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
 const NARROW_NO_BREAK_SPACE = "\u202F";
 
-function normalizeDocumentPathInput(input: string): string {
-  return input.trim().replace(/^@/, "").replace(UNICODE_SPACES, " ");
+export function normalizeDocumentPathInput(input: string): string {
+  const path = input.trim().replace(/^@/, "").trimStart();
+  if (!path) {
+    throw new Error(
+      'path must not be blank. Pass a document path or use "." for the current folder.',
+    );
+  }
+  return path;
 }
 
 function expandHomeDirectory(filePath: string): string {
@@ -62,15 +68,18 @@ async function pathExists(filePath: string): Promise<boolean> {
 async function resolveExistingPath(filePath: string, cwd: string): Promise<string> {
   const expanded = expandHomeDirectory(filePath);
   const resolved = isAbsolute(expanded) ? expanded : resolvePath(cwd, expanded);
-  const nfdVariant = tryNfdVariant(resolved);
+  if (await pathExists(resolved)) return resolved;
 
+  const spaced = resolved.replace(UNICODE_SPACES, " ");
+  const nfdVariant = tryNfdVariant(spaced);
   for (const candidate of new Set([
-    resolved,
-    tryMacOsAmPmVariant(resolved),
+    spaced,
+    tryMacOsAmPmVariant(spaced),
     nfdVariant,
-    tryCurlyQuoteVariant(resolved),
+    tryCurlyQuoteVariant(spaced),
     tryCurlyQuoteVariant(nfdVariant),
   ])) {
+    if (candidate === resolved) continue;
     if (await pathExists(candidate)) {
       return candidate;
     }
@@ -195,8 +204,16 @@ export interface SearchTarget {
   resolvedPath: string;
   /** The path names a folder; `documents` holds its supported files. */
   folder: boolean;
-  /** `sourcePath` is relative to the folder for folder targets. */
+  /** Each document path is usable from the original working directory. */
   documents: Array<{ sourcePath: string; resolvedPath: string }>;
+}
+
+function reusableDocumentPath(filePath: string, cwd: string): string {
+  const fromCwd = relative(cwd, filePath);
+  // A relative path with a leading marker or whitespace would be reinterpreted as input syntax.
+  return fromCwd.startsWith("@") || fromCwd.startsWith("~/") || fromCwd.trimStart() !== fromCwd
+    ? filePath
+    : fromCwd;
 }
 
 /**
@@ -210,43 +227,54 @@ export async function resolveSearchTarget(input: string, cwd: string): Promise<S
   const stats = await stat(resolvedPath).catch(() => undefined);
   if (!stats?.isDirectory()) {
     await ensureReadableFile(resolvedPath, sourcePath);
-    return { sourcePath, resolvedPath, folder: false, documents: [{ sourcePath, resolvedPath }] };
+    return {
+      sourcePath,
+      resolvedPath,
+      folder: false,
+      documents: [{ sourcePath: reusableDocumentPath(resolvedPath, cwd), resolvedPath }],
+    };
   }
 
-  const files: string[] = [];
-  const pending = [resolvedPath];
-  let entries = 0;
-  for (let directory = pending.pop(); directory !== undefined; directory = pending.pop()) {
-    for (const entry of await readdir(directory, { withFileTypes: true })) {
-      entries += 1;
-      if (entries > MAX_SEARCH_FOLDER_ENTRIES) {
-        throw new Error(
-          `Folder ${sourcePath} holds more than ${MAX_SEARCH_FOLDER_ENTRIES} entries. Pass a subfolder or a single document.`,
-        );
-      }
-      if (entry.name.startsWith(".") || entry.name.startsWith("~$")) continue;
-      const path = join(directory, entry.name);
-      if (entry.isDirectory()) pending.push(path);
-      else if (entry.isFile() && getInputCategory(extname(entry.name).toLowerCase()))
-        files.push(path);
-    }
-  }
-  if (files.length === 0) throw new Error(`Folder ${sourcePath} contains no supported documents.`);
-  if (files.length > MAX_SEARCH_DOCUMENTS) {
-    throw new Error(
-      `Folder ${sourcePath} contains ${files.length} documents; the limit is ${MAX_SEARCH_DOCUMENTS}. Pass a subfolder or a single document.`,
-    );
-  }
-  files.sort();
+  const files = await listSearchFiles(resolvedPath);
   return {
     sourcePath,
     resolvedPath,
     folder: true,
     documents: files.map((file) => ({
-      sourcePath: relative(resolvedPath, file),
+      sourcePath: reusableDocumentPath(file, cwd),
       resolvedPath: file,
     })),
   };
+}
+
+/** Enumerate an already resolved folder without applying input syntax again. */
+export async function listSearchFiles(resolvedPath: string): Promise<string[]> {
+  const files: string[] = [];
+  const pending = [resolvedPath];
+  let entries = 0;
+  for (let directory = pending.pop(); directory !== undefined; directory = pending.pop()) {
+    for await (const entry of await opendir(directory)) {
+      entries += 1;
+      if (entries > MAX_SEARCH_FOLDER_ENTRIES) {
+        throw new Error(
+          `Folder ${resolvedPath} holds more than ${MAX_SEARCH_FOLDER_ENTRIES} entries. Pass a subfolder or a single document.`,
+        );
+      }
+      if (entry.name.startsWith(".") || entry.name.startsWith("~$")) continue;
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) pending.push(path);
+      else if (entry.isFile() && getInputCategory(extname(entry.name).toLowerCase())) {
+        if (files.length === MAX_SEARCH_DOCUMENTS) {
+          throw new Error(
+            `Folder ${resolvedPath} contains at least ${files.length + 1} documents; the limit is ${MAX_SEARCH_DOCUMENTS}. Pass a subfolder or a single document.`,
+          );
+        }
+        files.push(path);
+      }
+    }
+  }
+  if (!files.length) throw new Error(`Folder ${resolvedPath} contains no supported documents.`);
+  return files.sort();
 }
 
 function parsePageNumber(value: string, token: string): number {
@@ -332,47 +360,62 @@ export function parsePageSelection(
     }
   }
 
-  const result = Array.from(pages).sort((a, b) => a - b);
-  if (result.length > maxPageCount) {
-    throw new Error(`Page selection contains more than ${maxPageCount} selected pages.`);
+  if (pages.size > maxPageCount) {
+    throw new Error(
+      `pages selects ${pages.size} pages but maxPages is ${maxPageCount}. Increase maxPages or select fewer pages.`,
+    );
   }
 
-  return result;
+  return Array.from(pages).sort((a, b) => a - b);
 }
 
 /** Rejects queries the worker cannot search, before any parsing or OCR starts. */
 export function validateSearchQueries(queries: string[], options: SearchOptions): void {
-  if (queries.length < 1 || queries.length > MAX_SEARCH_QUERIES) {
+  if (!Array.isArray(queries) || queries.length < 1 || queries.length > MAX_SEARCH_QUERIES) {
     throw new Error(`queries must contain between 1 and ${MAX_SEARCH_QUERIES} entries.`);
   }
-  for (const query of queries) {
-    if (!query.trim()) {
-      throw new Error("Search queries must not be blank.");
+  if (options.fuzzy && options.match !== "glob") {
+    throw new Error('fuzzy=true requires match="glob". Omit fuzzy for literal or regex searches.');
+  }
+  for (const [index, query] of queries.entries()) {
+    if (typeof query !== "string" || !query.trim()) {
+      throw new Error(`Search query #${index + 1} must be a string and must not be blank.`);
     }
     if (Buffer.byteLength(query, "utf8") > MAX_SEARCH_QUERY_BYTES) {
-      throw new Error(`Search query exceeds the ${MAX_SEARCH_QUERY_BYTES}-byte UTF-8 limit.`);
+      throw new Error(
+        `Search query #${index + 1} exceeds the ${MAX_SEARCH_QUERY_BYTES}-byte UTF-8 limit.`,
+      );
     }
-    compileSearchQuery(query, options);
+    try {
+      compileSearchQuery(query, options);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      const guidance =
+        options.match === "regex"
+          ? `Invalid regex in query #${index + 1}. Use match="exact" to search for literal punctuation.`
+          : `Invalid search query #${index + 1}.`;
+      throw new Error(`${guidance} ${reason}`);
+    }
   }
 }
 
-export function resolveScreenshotSelection(selection?: string): ScreenshotSelection {
+export function resolveScreenshotSelection(
+  selection?: string,
+  field: "pages" | "screenshotPages" = "pages",
+): ScreenshotSelection {
   if (selection === undefined) {
     return { pageNumbers: [1], description: "page 1" };
   }
 
-  const trimmedSelection = selection.trim();
-  if (!trimmedSelection) {
-    throw new Error("Screenshot page selection must not be empty.");
+  const guidance = `Screenshots require 1-${MAX_SCREENSHOT_PAGES} explicit pages, e.g. ${field}="1,3-5". Split larger selections.`;
+  let pageNumbers: number[];
+  try {
+    pageNumbers = parsePageSelection(selection);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`${reason} ${guidance}`);
   }
-
-  if (["all", "*"].includes(trimmedSelection.toLowerCase())) {
-    throw new Error(
-      `Screenshot requests must name at most ${MAX_SCREENSHOT_PAGES} explicit pages; make bounded repeated calls instead of using "all" or "*".`,
-    );
-  }
-
-  const pageNumbers = parsePageSelection(trimmedSelection, MAX_SCREENSHOT_PAGES);
+  if (pageNumbers.length > MAX_SCREENSHOT_PAGES) throw new Error(guidance);
   return {
     pageNumbers,
     description: `pages ${pageNumbers.join(", ")}`,

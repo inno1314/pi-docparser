@@ -1,131 +1,72 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
 
-import { Type, type Static } from "@earendil-works/pi-ai";
-import { type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-
-import {
-  DEFAULT_DPI,
-  INLINE_PNG_MAX_BYTES,
-  INLINE_PNG_TOTAL_MAX_BYTES,
-  MAX_DPI,
-  MAX_PAGE_SELECTION_BYTES,
-  MAX_SCREENSHOT_PAGES,
-  MIN_DPI,
-} from "./constants.ts";
+import { DEFAULT_DPI, INLINE_PNG_MAX_BYTES, INLINE_PNG_TOTAL_MAX_BYTES } from "./constants.ts";
 import { appendDoctorHint, isDependencySetupMessage } from "./deps.ts";
 import { resolveDocumentTarget, resolveScreenshotSelection } from "./input.ts";
-import { getProvidedRemovedV1Options, getRemovedV1OptionsMessage } from "./liteparse-config.ts";
 import { formatNativeExecutionError, NativeExecutionError } from "./native-executor.ts";
+import { DocumentScreenshotSchema, prepareDocumentArgs, validateToolParams } from "./schema.ts";
 import type {
   DocumentScreenshotDetails,
   NativeExecutor,
   NativeScreenshotMetadata,
 } from "./types.ts";
 
-export const DocumentScreenshotSchema = Type.Object({
-  path: Type.String({ description: "Path to the document file to screenshot" }),
-  pages: Type.Optional(
-    Type.String({
-      maxLength: MAX_PAGE_SELECTION_BYTES,
-      description: `Optional explicit page selection for screenshots, e.g. "1-3,8" (maximum ${MAX_SCREENSHOT_PAGES} pages; default: page 1).`,
-    }),
-  ),
-  dpi: Type.Optional(
-    Type.Integer({
-      minimum: MIN_DPI,
-      maximum: MAX_DPI,
-      description: `Rendering DPI for screenshots (default: ${DEFAULT_DPI})`,
-    }),
-  ),
-  password: Type.Optional(
-    Type.String({ description: "Optional password for encrypted or password-protected documents" }),
-  ),
-});
+async function readInlinePng(screenshot: NativeScreenshotMetadata): Promise<Buffer | string> {
+  try {
+    const handle = await open(screenshot.outputPath, "r");
+    try {
+      const fileStats = await handle.stat();
+      if (!fileStats.isFile() || fileStats.size !== screenshot.bytes)
+        return "saved PNG size changed";
 
-type DocumentScreenshotParams = Static<typeof DocumentScreenshotSchema>;
-
-function normalizeOptionalString(value: string | undefined): string | undefined {
-  const trimmed = value?.trim();
-  return trimmed ? trimmed : undefined;
+      const image = Buffer.allocUnsafe(fileStats.size);
+      const { bytesRead } = await handle.read(image, 0, image.byteLength, 0);
+      if (bytesRead !== image.byteLength || (await handle.stat()).size !== fileStats.size)
+        return "saved PNG changed while reading";
+      return image;
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return "could not read the PNG";
+  }
 }
 
-function buildFriendlyErrorMessage(error: unknown): string {
-  const message =
-    error instanceof NativeExecutionError
-      ? formatNativeExecutionError(error, "Screenshot generation failed.")
-      : error instanceof Error
-        ? error.message
-        : String(error);
-  if (isDependencySetupMessage(message)) return appendDoctorHint(message);
-  return message.startsWith("Screenshot generation failed:")
-    ? message
-    : `Screenshot generation failed: ${message}`;
-}
-
-async function inlineScreenshots(metadata: NativeScreenshotMetadata[]): Promise<{
-  images: Array<{ type: "image"; data: string; mimeType: "image/png" }>;
-  warnings: string[];
-}> {
+async function inlineScreenshots(metadata: NativeScreenshotMetadata[]) {
   const images: Array<{ type: "image"; data: string; mimeType: "image/png" }> = [];
+  const screenshots: DocumentScreenshotDetails["screenshots"] = [];
+  const lines: string[] = [];
   const warnings: string[] = [];
   let rawTotal = 0;
-  for (const screenshot of metadata.slice(0, MAX_SCREENSHOT_PAGES)) {
-    if (screenshot.bytes > INLINE_PNG_MAX_BYTES) {
+  for (const screenshot of metadata) {
+    const data =
+      screenshot.bytes > INLINE_PNG_MAX_BYTES
+        ? `over ${INLINE_PNG_MAX_BYTES / (1024 * 1024)} MiB`
+        : rawTotal + screenshot.bytes > INLINE_PNG_TOTAL_MAX_BYTES
+          ? `${INLINE_PNG_TOTAL_MAX_BYTES / (1024 * 1024)} MiB inline budget reached`
+          : await readInlinePng(screenshot);
+
+    let inlineIndex: number | null = null;
+    let status: string;
+    if (typeof data === "string") {
+      status = `saved only (${data})`;
       warnings.push(
-        `Page ${screenshot.pageNum} was not inlined because ${screenshot.outputPath} exceeds the ${INLINE_PNG_MAX_BYTES}-byte inline limit.`,
+        `Page ${screenshot.pageNum} was not inlined: ${data}. Saved file: ${screenshot.outputPath}`,
       );
-      continue;
+    } else {
+      rawTotal += data.byteLength;
+      images.push({ type: "image", mimeType: "image/png", data: data.toString("base64") });
+      inlineIndex = images.length;
+      status = `inline image ${inlineIndex}`;
     }
-    if (rawTotal + screenshot.bytes > INLINE_PNG_TOTAL_MAX_BYTES) {
-      warnings.push(
-        `Page ${screenshot.pageNum} was not inlined because the ${INLINE_PNG_TOTAL_MAX_BYTES}-byte aggregate inline limit was reached. Saved file: ${screenshot.outputPath}`,
-      );
-      continue;
-    }
-    try {
-      const handle = await open(screenshot.outputPath, "r");
-      try {
-        const fileStats = await handle.stat();
-        if (
-          !fileStats.isFile() ||
-          fileStats.size !== screenshot.bytes ||
-          fileStats.size > INLINE_PNG_MAX_BYTES
-        ) {
-          warnings.push(
-            `Page ${screenshot.pageNum} was not inlined because its saved PNG size changed. Saved file: ${screenshot.outputPath}`,
-          );
-          continue;
-        }
-        if (rawTotal + fileStats.size > INLINE_PNG_TOTAL_MAX_BYTES) {
-          warnings.push(
-            `Page ${screenshot.pageNum} was not inlined because the aggregate inline limit was reached. Saved file: ${screenshot.outputPath}`,
-          );
-          continue;
-        }
-        const image = Buffer.alloc(fileStats.size);
-        const { bytesRead } = await handle.read(image, 0, image.byteLength, 0);
-        const finalStats = await handle.stat();
-        if (bytesRead !== image.byteLength || finalStats.size !== fileStats.size) {
-          warnings.push(
-            `Page ${screenshot.pageNum} was not inlined because its saved PNG changed while reading. Saved file: ${screenshot.outputPath}`,
-          );
-          continue;
-        }
-        rawTotal += image.byteLength;
-        images.push({ type: "image", mimeType: "image/png", data: image.toString("base64") });
-      } finally {
-        await handle.close();
-      }
-    } catch {
-      warnings.push(
-        `Page ${screenshot.pageNum} could not be inlined, but remains available at ${screenshot.outputPath}.`,
-      );
-    }
+    lines.push(`p.${screenshot.pageNum} | ${status} | ${screenshot.outputPath}`);
+    screenshots.push({ ...screenshot, inlineIndex });
   }
-  return { images, warnings };
+  return { images, screenshots, lines, warnings };
 }
 
 export function registerDocumentScreenshotTool(pi: ExtensionAPI, executor: NativeExecutor): void {
@@ -133,15 +74,16 @@ export function registerDocumentScreenshotTool(pi: ExtensionAPI, executor: Nativ
     name: "document_screenshot",
     label: "Document Screenshot",
     description:
-      "Render up to four local document pages as PNG screenshots with LiteParse v2 and return bounded image blocks plus saved PNG paths.",
+      "View up to four pages as PNG images. Use for layout, formulas, figures and visual checks. To locate text first, use document_search.",
     promptSnippet:
-      "Render bounded document pages as PNG images the model can inspect directly; also saves PNGs to temp files.",
+      "View up to four pages as PNG images for visual checks. Use document_search to locate the pages if needed.",
     promptGuidelines: [
-      "Use document_screenshot when document_parse text is not enough to answer because visual layout, charts, signatures, or figures matter.",
-      `Request at most ${MAX_SCREENSHOT_PAGES} explicit pages per call; use bounded repeated calls for more pages.`,
-      "Use document_search first when looking for a known phrase, then screenshot only the relevant pages.",
+      "Use document_screenshot to check a chart, formula, scan, or quoted number on the relevant pages.",
+      "Reuse paths and page numbers from document_search. Skip search if you already know the pages.",
+      "Use read on the saved PNG path if the screenshot is not inline.",
     ],
     parameters: DocumentScreenshotSchema,
+    prepareArguments: prepareDocumentArgs("document_screenshot", DocumentScreenshotSchema),
 
     async execute(_toolCallId, rawParams, signal, onUpdate, ctx) {
       if (signal?.aborted) {
@@ -149,21 +91,21 @@ export function registerDocumentScreenshotTool(pi: ExtensionAPI, executor: Nativ
           content: [
             {
               type: "text" as const,
-              text: "Document screenshot rendering was cancelled before it started.",
+              text: "Coverage: unavailable\nDocument screenshot rendering was cancelled before it started.",
             },
           ],
-          details: {},
+          details: { contractVersion: 6 as const, coverage: "unavailable" as const },
         };
       }
-      const removedOptions = getProvidedRemovedV1Options(rawParams);
-      if (removedOptions.length > 0) throw new Error(getRemovedV1OptionsMessage(removedOptions));
-      const params = rawParams as DocumentScreenshotParams;
+      validateToolParams(rawParams, DocumentScreenshotSchema);
+      const selection = resolveScreenshotSelection(rawParams.pages);
+      const dpi = rawParams.dpi ?? DEFAULT_DPI;
+      const password = rawParams.password;
       const emit = (text: string) => onUpdate?.({ content: [{ type: "text", text }], details: {} });
       let outputDir: string | undefined;
 
       try {
-        const input = await resolveDocumentTarget(params.path, ctx.cwd);
-        const selection = resolveScreenshotSelection(params.pages);
+        const input = await resolveDocumentTarget(rawParams.path, ctx.cwd);
         outputDir = await mkdtemp(join(tmpdir(), "pi-document-screenshot-"));
         const screenshotDir = join(outputDir, "screenshots");
         emit(`Rendering screenshots for ${selection.description}...`);
@@ -174,34 +116,25 @@ export function registerDocumentScreenshotTool(pi: ExtensionAPI, executor: Nativ
             stagingDir: join(outputDir, `.screenshot-${randomUUID()}`),
             outputDir: screenshotDir,
             pages: selection.pageNumbers,
-            dpi: params.dpi ?? DEFAULT_DPI,
-            password: normalizeOptionalString(params.password),
+            dpi,
+            password,
           },
           { signal },
         );
         const inline = await inlineScreenshots(result.screenshots);
         const lines = [
-          `Rendered document screenshots: ${input.sourcePath}`,
-          `Resolved path: ${input.resolvedPath}`,
-          `Screenshot count: ${result.screenshots.length}`,
-          `Screenshots saved to: ${result.screenshotDir}`,
+          `Rendered: ${input.sourcePath} | ${dpi} DPI`,
+          `Coverage: complete | ${result.screenshots.length}/${selection.pageNumbers.length} selected pages saved`,
+          ...inline.lines,
         ];
-        if (result.screenshots.length > 0) {
-          lines.push("Screenshot files:");
-          for (const screenshot of result.screenshots.slice(0, MAX_SCREENSHOT_PAGES)) {
-            lines.push(`- page ${screenshot.pageNum}: ${screenshot.outputPath}`);
-          }
-        }
-        if (inline.warnings.length > 0) {
-          lines.push("Warnings:");
-          for (const warning of inline.warnings) lines.push(`- ${warning}`);
-        }
         const details: DocumentScreenshotDetails = {
+          contractVersion: 6,
+          coverage: "complete",
           sourcePath: input.sourcePath,
           resolvedPath: input.resolvedPath,
           outputDir,
           screenshotDir: result.screenshotDir,
-          screenshots: result.screenshots.slice(0, MAX_SCREENSHOT_PAGES),
+          screenshots: inline.screenshots,
           warnings: inline.warnings.length > 0 ? inline.warnings : undefined,
         };
         return {
@@ -210,7 +143,16 @@ export function registerDocumentScreenshotTool(pi: ExtensionAPI, executor: Nativ
         };
       } catch (error) {
         if (outputDir) await rm(outputDir, { recursive: true, force: true }).catch(() => undefined);
-        throw new Error(buildFriendlyErrorMessage(error));
+        let message = formatNativeExecutionError(error, "Screenshot generation failed.");
+        if (isDependencySetupMessage(message)) message = appendDoctorHint(message);
+        if (!message.startsWith("Coverage: unavailable"))
+          message = `Coverage: unavailable\n${message}`;
+        const options = password ? undefined : { cause: error };
+        if (error instanceof NativeExecutionError)
+          throw new NativeExecutionError(error.code, message, options);
+        const failure = new Error(message, options);
+        if (error instanceof Error && "code" in error) Object.assign(failure, { code: error.code });
+        throw failure;
       }
     },
   });

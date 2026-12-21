@@ -1,0 +1,2239 @@
+{
+  "schema": 1,
+  "recordedAt": "2026-12-21T17:37:44.760Z",
+  "suite": "all",
+  "corpusSha256": "50e085b4fa007e315dfebdf2a2ec5d13d9a7b189afc7a6ebd62629577d755cdc",
+  "platform": {
+    "os": "darwin",
+    "release": "27.2.0",
+    "arch": "arm64",
+    "cpu": "Apple M4",
+    "node": "v26.7.0",
+    "ocr": "vision",
+    "tokenizer": "o200k_base"
+  },
+  "versions": [
+    {
+      "version": "5.1.0",
+      "sourceSha256": "2ded7368110a9e375018d07acbefc1bbfa96f9873729c4989b732dded51f40fa",
+      "quality": {
+        "documents": 11,
+        "pages": 13,
+        "exactPages": 7,
+        "characters": 6535,
+        "characterErrors": 600,
+        "words": 1097,
+        "wordErrors": 116,
+        "cer": 0.09181331293037491,
+        "wer": 0.105742935278031,
+        "queries": 82,
+        "correct": 79,
+        "tp": 104,
+        "fp": 0,
+        "fn": 3,
+        "precision": 1,
+        "recall": 0.9719626168224299,
+        "f1": 0.985781990521327,
+        "boxes": 3,
+        "meanIoU": 0.7351007632960638
+      },
+      "byKind": {
+        "native": {
+          "documents": 2,
+          "pages": 3,
+          "exactPages": 0,
+          "characters": 2170,
+          "characterErrors": 7,
+          "words": 361,
+          "wordErrors": 7,
+          "cer": 0.0032258064516129032,
+          "wer": 0.019390581717451522,
+          "queries": 23,
+          "correct": 21,
+          "tp": 32,
+          "fp": 0,
+          "fn": 2,
+          "precision": 1,
+          "recall": 0.9411764705882353,
+          "f1": 0.9696969696969697,
+          "boxes": 3,
+          "meanIoU": 0.7351007632960638
+        },
+        "legacy": {
+          "documents": 1,
+          "pages": 1,
+          "exactPages": 1,
+          "characters": 482,
+          "characterErrors": 0,
+          "words": 76,
+          "wordErrors": 0,
+          "cer": 0,
+          "wer": 0,
+          "queries": 7,
+          "correct": 7,
+          "tp": 7,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1,
+          "boxes": 0,
+          "meanIoU": null
+        },
+        "columns": {
+          "documents": 1,
+          "pages": 1,
+          "exactPages": 0,
+          "characters": 782,
+          "characterErrors": 544,
+          "words": 138,
+          "wordErrors": 102,
+          "cer": 0.6956521739130435,
+          "wer": 0.7391304347826086,
+          "queries": 7,
+          "correct": 7,
+          "tp": 9,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1,
+          "boxes": 0,
+          "meanIoU": null
+        },
+        "table": {
+          "documents": 1,
+          "pages": 1,
+          "exactPages": 0,
+          "characters": 440,
+          "characterErrors": 1,
+          "words": 80,
+          "wordErrors": 1,
+          "cer": 0.0022727272727272726,
+          "wer": 0.0125,
+          "queries": 6,
+          "correct": 5,
+          "tp": 9,
+          "fp": 0,
+          "fn": 1,
+          "precision": 1,
+          "recall": 0.9,
+          "f1": 0.9473684210526315,
+          "boxes": 0,
+          "meanIoU": null
+        },
+        "scan": {
+          "documents": 2,
+          "pages": 2,
+          "exactPages": 2,
+          "characters": 1070,
+          "characterErrors": 0,
+          "words": 176,
+          "wordErrors": 0,
+          "cer": 0,
+          "wer": 0,
+          "queries": 14,
+          "correct": 14,
+          "tp": 18,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1,
+          "boxes": 0,
+          "meanIoU": null
+        },
+        "mixed": {
+          "documents": 1,
+          "pages": 1,
+          "exactPages": 0,
+          "characters": 535,
+          "characterErrors": 48,
+          "words": 97,
+          "wordErrors": 6,
+          "cer": 0.08971962616822429,
+          "wer": 0.061855670103092786,
+          "queries": 7,
+          "correct": 7,
+          "tp": 5,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1,
+          "boxes": 0,
+          "meanIoU": null
+        },
+        "office": {
+          "documents": 3,
+          "pages": 4,
+          "exactPages": 4,
+          "characters": 1056,
+          "characterErrors": 0,
+          "words": 169,
+          "wordErrors": 0,
+          "cer": 0,
+          "wer": 0,
+          "queries": 18,
+          "correct": 18,
+          "tp": 24,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1,
+          "boxes": 0,
+          "meanIoU": null
+        }
+      },
+      "samples": [
+        {
+          "file": "pdf/lecture-river-scale.pdf",
+          "kind": "native",
+          "pages": [
+            {
+              "pageNum": 1,
+              "characters": 751,
+              "characterErrors": 2,
+              "words": 120,
+              "wordErrors": 2,
+              "ocr": false,
+              "expected": "Лекция 04. Как читать речную шкалу\nСТВОР 04\nУ Клёнового брода водомерная рейка закреплена на каменной опоре. Нуль водомерной рейки отмечает условную высоту, а не дно реки. Поэтому отсчёт 126 см нельзя принимать за глубину у берега.\nПоставьте глаз на высоте воды и подождите, пока пройдёт волна от лодки. Запишите три отсчёта с интервалом 30 секунд. Если край воды качается между делениями, берите середину колебаний, а не самое высокое значение.\nРазность читают со знаком: 126 − 131 = −5 см. В журнале слово «убыль» ставят рядом с числом, чтобы не спутать его с отметкой следующего дня. На полях оставьте место для времени наблюдения.\nДомашнее задание: объясните, почему два поста на одной реке могут показать разные числа при одинаковом подъёме воды.",
+              "actual": "Лекция 04. Как читать речную шкалу\nСТВОР 04\n\nУ Клёнового брода водомерная рейка закреплена на каменной опоре. Нуль\nводомерной рейки отмечает условную высоту, а не дно реки. Поэтому\nотсчёт 126 см нельзя принимать за глубину у берега.\n\nПоставьте глаз на высоте воды и подождите, пока пройдёт волна от лодки.\nЗапишите три отсчёта с интервалом 30 секунд. Если край воды качается\nмежду делениями, берите середину колебаний, а не самое высокое\nзначение.\n\nРазность читают со знаком: 126 - 131 = -5 см. В журнале слово «убыль»\nставят рядом с числом, чтобы не спутать его с отметкой следующего дня.\nНа полях оставьте место для времени наблюдения.\n\nДомашнее задание: объясните, почему два поста на одной реке могут\nпоказать разные числа при одинаковом подъёме воды."
+            },
+            {
+              "pageNum": 2,
+              "characters": 631,
+              "characterErrors": 1,
+              "words": 101,
+              "wordErrors": 1,
+              "ocr": false,
+              "expected": "Лекция 04. Запись после дождя\nПОСТ 17\nПосле ночного дождя старое русло заполнилось не сразу. Дежурная пришла к водомерной рейке в 07:10 и повторила измерение в 07:40. До полудня она не переносила нуль шкалы, хотя нижние деления покрыла глина.\nНа схеме серая полоса шириной 2–3 м отмечает место, где нельзя стоять во время отсчёта. В тетради рядом с отметкой 131 см записали ветер и время прохода лодки. На следующий день эти записи помогли объяснить короткий скачок.\nРезервная метка на опоре выше нуля на 28 см. Если водомерная рейка сместится, сначала проверьте расстояние до резервной метки, а потом начните новую строку журнала.",
+              "actual": "Лекция 04. Запись после дождя\nПОСТ 17\n\nПосле ночного дождя старое русло заполнилось не сразу. Дежурная пришла\nк водомерной рейке в 07:10 и повторила измерение в 07:40. До полудня она\nне переносила нуль шкалы, хотя нижние деления покрыла глина.\n\nНа схеме серая полоса шириной 2-3 м отмечает место, где нельзя стоять во\nвремя отсчёта. В тетради рядом с отметкой 131 см записали ветер и время\nпрохода лодки. На следующий день эти записи помогли объяснить короткий\nскачок.\n\nРезервная метка на опоре выше нуля на 28 см. Если водомерная рейка\nсместится, сначала проверьте расстояние до резервной метки, а потом\nначните новую строку журнала."
+            }
+          ],
+          "queries": [
+            {
+              "query": "СТВОР 04",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0,
+              "iou": 0.74029262519248
+            },
+            {
+              "query": "ПОСТ 17",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0,
+              "iou": 0.7262303223047529
+            },
+            {
+              "query": "водомерн*",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 4,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "кл?нового",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "замер*",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "отсчёт",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 3,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "(?<!\\d)07:[0-5]\\d(?!\\d)",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 2,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "−\\d+\\s*см",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 1,
+              "expected": [1, 0],
+              "actual": [0, 0]
+            },
+            {
+              "query": "(?<!\\d)07:5\\d(?!\\d)",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            }
+          ]
+        },
+        {
+          "file": "pdf/identifier-notes.pdf",
+          "kind": "native",
+          "pages": [
+            {
+              "pageNum": 1,
+              "characters": 788,
+              "characterErrors": 4,
+              "words": 140,
+              "wordErrors": 4,
+              "ocr": false,
+              "expected": "Blue drawer label register\nCOVE-418\nThe label above belongs to the blue drawer. The slip inside the grey drawer reads СOVE-418; its first letter is Cyrillic. Keep the two records separate when copying them into the register.\nA short runner carries QUAY-52. A narrow paper sleeve reads QUAY‑52. The dial log uses QUAY–52 for a span, QUAY—52 in its margin and QUAY−52 in a subtraction note. Write the mark you see, even when the drawer closes over one end.\nThe lower shelf has tag COVE-41B and the spare tray has tag COVE-4I8. A ticket marked LOCK-0O has a zero before the letter O. A ticket marked LOCK-O0 reverses them.\nThe lunch slip says café on the front and café on the carbon copy. The clerk wrote pin+clip on the envelope. Neither mark means that the drawer contains a spare spring.",
+              "actual": "Blue drawer label register\nCOVE-418\n\nThe label above belongs to the blue drawer. The slip inside the grey drawer reads\nСOVE-418; its first letter is Cyrillic. Keep the two records separate when copying\nthem into the register.\n\nA short runner carries QUAY-52. A narrow paper sleeve reads QUAY-52. The dial\nlog uses QUAY-52 for a span, QUAY-52 in its margin and QUAY-52 in a\nsubtraction note. Write the mark you see, even when the drawer closes over one\nend.\n\nThe lower shelf has tag COVE-41B and the spare tray has tag COVE-4I8. A ticket\nmarked LOCK-0O has a zero before the letter O. A ticket marked LOCK-O0\nreverses them.\n\nThe lunch slip says café on the front and café on the carbon copy. The clerk wrote\npin+clip on the envelope. Neither mark means that the drawer contains a spare\nspring."
+            }
+          ],
+          "queries": [
+            {
+              "query": "COVE-418",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0,
+              "iou": 0.7387793423909584
+            },
+            {
+              "query": "cove-418",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "СOVE-418",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "QUAY‑52",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 1,
+              "expected": [1],
+              "actual": [0]
+            },
+            {
+              "query": "LOCK-0O",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "LOCK-00",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "café",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "café",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "pin+clip",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "-4",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 4,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "dr?wer",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 5,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "drawbridge",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "(?<!\\w)QUAY[-‑–—−]52(?!\\d)",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 5,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "QUAY\\s*:\\s*52",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            }
+          ]
+        },
+        {
+          "file": "pdf/legacy-pump-journal.pdf",
+          "kind": "legacy",
+          "pages": [
+            {
+              "pageNum": 1,
+              "characters": 482,
+              "characterErrors": 0,
+              "words": 76,
+              "wordErrors": 0,
+              "ocr": false
+            }
+          ],
+          "queries": [
+            {
+              "query": "Ёмкость",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "ёмкость",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "кран*",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 2,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "бир?у",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "послезавтра",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "лот",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 2,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "бумажн[а-я]+\\s+бир[а-я]+",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            }
+          ]
+        },
+        {
+          "file": "pdf/columns-shift-guide.pdf",
+          "kind": "columns",
+          "pages": [
+            {
+              "pageNum": 1,
+              "characters": 782,
+              "characterErrors": 544,
+              "words": 138,
+              "wordErrors": 102,
+              "ocr": false,
+              "expected": "West gate shift guide\nMorning latch\nThe morning keeper lifts the west latch after the first delivery. Leave the east chain in place until the cart is on level ground.\nTake the red chalk from the tray and draw one short line beside the hinge. If the mark rubs off, note the time on the route card.\nReturn the route card to the small drawer before visiting the yard. The closing keeper checks the latch against that card.\nВечерний обход\nВечерний обход начинают у сарая. Дежурный берёт ключ с синей биркой и оставляет второй ключ в ящике у двери.\nПосле осмотра ворот мел убирают с подоконника. Если на пороге осталась вода, отметьте её уровень на обороте карточки.\nВ конце обхода закрывают ставни. Карточку кладут под план двора, чтобы утром её не унесли вместе с почтой.\nRoute card W7",
+              "actual": "West gate shift guide\n\n\nMorning latch                                 Вечерний обход\n\nThe morning keeper lifts the west latch       Вечерний обход начинают у сарая.\nafter the first delivery. Leave the east      Дежурный берёт ключ с синей биркой\nchain in place until the cart is on level     и оставляет второй ключ в ящике у\nground.                                       двери.\n\n\n\nTake the red chalk from the tray and          После осмотра ворот мел убирают с\ndraw one short line beside the hinge. If      подоконника. Если на пороге\nthe mark rubs off, note the time on the       осталась вода, отметьте её уровень\nroute card.                                   на обороте карточки.\n\n\n\nReturn the route card to the small            В конце обхода закрывают ставни.\ndrawer before visiting the yard. The          Карточку кладут под план двора,\nclosing keeper checks the latch against       чтобы утром её не унесли вместе с\nthat card.                                    почтой.\n\n\n\n\n\n\n\nRoute card W7"
+            }
+          ],
+          "queries": [
+            {
+              "query": "route card",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 3,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "Route card W7",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "keep?r",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 2,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "клю?",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 2,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "padlock*",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "red\\s+chalk",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "route\\s+card\\s+W8",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            }
+          ]
+        },
+        {
+          "file": "pdf/table-pump-readings.pdf",
+          "kind": "table",
+          "pages": [
+            {
+              "pageNum": 1,
+              "characters": 440,
+              "characterErrors": 1,
+              "words": 80,
+              "wordErrors": 1,
+              "ocr": false,
+              "expected": "Workshop pressure readings\nThe bench gauge was read before and after each valve opened. A negative loss means the pressure rose. All readings use the same gauge.\nValve Start, kPa End, kPa Loss, kPa\nA12 104.0 98.5 5.5\nA21 96.0 96.5 −0.5\nB07 112.5 110.0 2.5\nB70 101.0 100.5 0.5\nC03 89.5 89.5 0.0\nValve A21 was checked twice because its handle stuck before the first reading. The log shows the second run. The two B valves feed separate pipes.",
+              "actual": "Workshop pressure readings\n\nThe bench gauge was read before and after each valve opened. A negative loss\nmeans the pressure rose. All readings use the same gauge.\n\n\n\n\n    Valve     Start, kPa     End, kPa     Loss, kPa\n\n    A12       104.0          98.5         5.5\n\n    A21       96.0           96.5         -0.5\n\n    B07       112.5          110.0        2.5\n\n    B70       101.0          100.5        0.5\n\n    C03       89.5           89.5         0.0\n\n\n    Valve A21 was checked twice because its handle stuck before the first reading.\n    The log shows the second run. The two B valves feed separate pipes."
+            }
+          ],
+          "queries": [
+            {
+              "query": "A21",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 2,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "89.5",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 2,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "valv*",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 4,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "(?<![\\d.])−0\\.5(?!\\d)",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 1,
+              "expected": [1],
+              "actual": [0]
+            },
+            {
+              "query": "B07\\s+112\\.5\\s+110\\.0\\s+2\\.5",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "B70\\s+101\\.0\\s+100\\.5\\s+2\\.5",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            }
+          ]
+        },
+        {
+          "file": "pdf/scan-ferry-notice.pdf",
+          "kind": "scan",
+          "pages": [
+            {
+              "pageNum": 1,
+              "characters": 547,
+              "characterErrors": 0,
+              "words": 98,
+              "wordErrors": 0,
+              "ocr": true
+            }
+          ],
+          "queries": [
+            {
+              "query": "keep?r",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 3,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "ticket*",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 3,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "berth*",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "mooring",
+              "match": "glob",
+              "fuzzy": true,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "08:15",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "[0-2]\\d:[0-5]\\d",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "08:(?:30|45)",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            }
+          ]
+        },
+        {
+          "file": "pdf/scan-bindery-copy.jpg",
+          "kind": "scan",
+          "pages": [
+            {
+              "pageNum": 1,
+              "characters": 523,
+              "characterErrors": 0,
+              "words": 78,
+              "wordErrors": 0,
+              "ocr": true
+            }
+          ],
+          "queries": [
+            {
+              "query": "переплётчик",
+              "match": "glob",
+              "fuzzy": true,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "переплётчк",
+              "match": "glob",
+              "fuzzy": true,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "термометр",
+              "match": "glob",
+              "fuzzy": true,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "тетрад*",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 3,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "дощечк",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 2,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "«Липа»",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "жестяно[йе]\\s+коробк[ае]",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            }
+          ]
+        },
+        {
+          "file": "pdf/mixed-greenhouse-round.pdf",
+          "kind": "mixed",
+          "pages": [
+            {
+              "pageNum": 1,
+              "characters": 535,
+              "characterErrors": 48,
+              "words": 97,
+              "wordErrors": 6,
+              "ocr": true,
+              "expected": "Greenhouse evening round\nThe runner waters the two seed trays on the lower bench and leaves the empty can by the tap. The tray of sorrel stays dry until the morning round.\nOpen the small roof vent before closing the side door. The paper strip tied to the handle shows whether the vent is moving. If the strip hangs still, check the wooden stop.\nWrite the temperature on the slate beside the steps. Do not copy yesterday's value from the corner of the board. The slate must be blank before the next shift begins.\nArchive footer GATE-706",
+              "actual": "Archive footer GATE-706\nGreenhouse evening round\nThe runner waters the two seed trays on the lower bench and leaves\nthe empty can by the tap. The tray of sorrel stays dry until the\nmorning round.\nOpen the small roof vent before closing the side door. The paper strip\ntied to the handle shows whether the vent is moving. If the strip\nhangs still, check the wooden stop.\nWrite the temperature on the slate beside the steps. Do not copy\nyesterday's value from the corner of the board. The slate must be\nblank before the next shift begins."
+            }
+          ],
+          "queries": [
+            {
+              "query": "GATE-706",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "GATE-760",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "roof * before",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "root * before",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "slate",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 2,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "GATE-[0-9]{3}(?!\\d)",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "GATE-[0-9]{4}(?!\\d)",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            }
+          ]
+        },
+        {
+          "file": "office/harbor-bench.pptx",
+          "kind": "office",
+          "pages": [
+            {
+              "pageNum": 1,
+              "characters": 196,
+              "characterErrors": 0,
+              "words": 29,
+              "wordErrors": 0,
+              "ocr": false
+            },
+            {
+              "pageNum": 2,
+              "characters": 118,
+              "characterErrors": 0,
+              "words": 18,
+              "wordErrors": 0,
+              "ocr": false
+            }
+          ],
+          "queries": [
+            {
+              "query": "VFR-2608",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "VFR-26O8",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "запись на ремонт",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "harbor bench",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 2,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "repair",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 4,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "\\$1,845\\.75",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            }
+          ]
+        },
+        {
+          "file": "office/kiln-service.docx",
+          "kind": "office",
+          "pages": [
+            {
+              "pageNum": 1,
+              "characters": 456,
+              "characterErrors": 0,
+              "words": 75,
+              "wordErrors": 0,
+              "ocr": false
+            }
+          ],
+          "queries": [
+            {
+              "query": "KB-4106",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "KB-41O6",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "печь остыла",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "$3,860.50",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "kiln",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 3,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "control panel",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 2,
+              "fp": 0,
+              "fn": 0
+            }
+          ]
+        },
+        {
+          "file": "office/north-quay-ledger.xlsx",
+          "kind": "office",
+          "pages": [
+            {
+              "pageNum": 1,
+              "characters": 286,
+              "characterErrors": 0,
+              "words": 47,
+              "wordErrors": 0,
+              "ocr": false
+            }
+          ],
+          "queries": [
+            {
+              "query": "NQ-7310",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "NQ-731O",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "1121.75",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "1121.57",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "\\bNQ-20[0-9]\\b",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 4,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "термолента",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            }
+          ]
+        }
+      ],
+      "workflow": {
+        "defaultTokens": 3673,
+        "summaryTokens": 233,
+        "summaryExcerpts": 1,
+        "threeWindowsTokens": 2616,
+        "uniqueExcerpts": 15,
+        "repeatedExcerpts": 15,
+        "after200": null
+      },
+      "register": {
+        "medianColdMs": 139.3721250000017,
+        "medianWarmMs": 68.2141249999986,
+        "workerPeakMiB": 128.921875,
+        "trials": [
+          {
+            "cold": {
+              "ms": 139.3721250000017,
+              "workerPeakMiB": 128.375
+            },
+            "warm": {
+              "ms": 68.2141249999986,
+              "workerPeakMiB": 87.3125
+            }
+          },
+          {
+            "cold": {
+              "ms": 138.9029580000024,
+              "workerPeakMiB": 126.09375
+            },
+            "warm": {
+              "ms": 66.95841600000131,
+              "workerPeakMiB": 87.546875
+            }
+          },
+          {
+            "cold": {
+              "ms": 140.7960839999978,
+              "workerPeakMiB": 128.65625
+            },
+            "warm": {
+              "ms": 68.5114590000012,
+              "workerPeakMiB": 87.609375
+            }
+          },
+          {
+            "cold": {
+              "ms": 141.59070799999972,
+              "workerPeakMiB": 128.921875
+            },
+            "warm": {
+              "ms": 68.70566600000166,
+              "workerPeakMiB": 87.59375
+            }
+          },
+          {
+            "cold": {
+              "ms": 138.6832080000022,
+              "workerPeakMiB": 128.171875
+            },
+            "warm": {
+              "ms": 68.05812499999956,
+              "workerPeakMiB": 87.359375
+            }
+          }
+        ]
+      }
+    },
+    {
+      "version": "6.0.0",
+      "sourceSha256": "16f7c0e9ae649a1faf5517e4aee52b41f01c72d9e85436b906cf9393f0ed4285",
+      "quality": {
+        "documents": 11,
+        "pages": 13,
+        "exactPages": 7,
+        "characters": 6535,
+        "characterErrors": 600,
+        "words": 1097,
+        "wordErrors": 116,
+        "cer": 0.09181331293037491,
+        "wer": 0.105742935278031,
+        "queries": 82,
+        "correct": 79,
+        "tp": 104,
+        "fp": 0,
+        "fn": 3,
+        "precision": 1,
+        "recall": 0.9719626168224299,
+        "f1": 0.985781990521327,
+        "boxes": 3,
+        "meanIoU": 0.7351007632960638
+      },
+      "byKind": {
+        "native": {
+          "documents": 2,
+          "pages": 3,
+          "exactPages": 0,
+          "characters": 2170,
+          "characterErrors": 7,
+          "words": 361,
+          "wordErrors": 7,
+          "cer": 0.0032258064516129032,
+          "wer": 0.019390581717451522,
+          "queries": 23,
+          "correct": 21,
+          "tp": 32,
+          "fp": 0,
+          "fn": 2,
+          "precision": 1,
+          "recall": 0.9411764705882353,
+          "f1": 0.9696969696969697,
+          "boxes": 3,
+          "meanIoU": 0.7351007632960638
+        },
+        "legacy": {
+          "documents": 1,
+          "pages": 1,
+          "exactPages": 1,
+          "characters": 482,
+          "characterErrors": 0,
+          "words": 76,
+          "wordErrors": 0,
+          "cer": 0,
+          "wer": 0,
+          "queries": 7,
+          "correct": 7,
+          "tp": 7,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1,
+          "boxes": 0,
+          "meanIoU": null
+        },
+        "columns": {
+          "documents": 1,
+          "pages": 1,
+          "exactPages": 0,
+          "characters": 782,
+          "characterErrors": 544,
+          "words": 138,
+          "wordErrors": 102,
+          "cer": 0.6956521739130435,
+          "wer": 0.7391304347826086,
+          "queries": 7,
+          "correct": 7,
+          "tp": 9,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1,
+          "boxes": 0,
+          "meanIoU": null
+        },
+        "table": {
+          "documents": 1,
+          "pages": 1,
+          "exactPages": 0,
+          "characters": 440,
+          "characterErrors": 1,
+          "words": 80,
+          "wordErrors": 1,
+          "cer": 0.0022727272727272726,
+          "wer": 0.0125,
+          "queries": 6,
+          "correct": 5,
+          "tp": 9,
+          "fp": 0,
+          "fn": 1,
+          "precision": 1,
+          "recall": 0.9,
+          "f1": 0.9473684210526315,
+          "boxes": 0,
+          "meanIoU": null
+        },
+        "scan": {
+          "documents": 2,
+          "pages": 2,
+          "exactPages": 2,
+          "characters": 1070,
+          "characterErrors": 0,
+          "words": 176,
+          "wordErrors": 0,
+          "cer": 0,
+          "wer": 0,
+          "queries": 14,
+          "correct": 14,
+          "tp": 18,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1,
+          "boxes": 0,
+          "meanIoU": null
+        },
+        "mixed": {
+          "documents": 1,
+          "pages": 1,
+          "exactPages": 0,
+          "characters": 535,
+          "characterErrors": 48,
+          "words": 97,
+          "wordErrors": 6,
+          "cer": 0.08971962616822429,
+          "wer": 0.061855670103092786,
+          "queries": 7,
+          "correct": 7,
+          "tp": 5,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1,
+          "boxes": 0,
+          "meanIoU": null
+        },
+        "office": {
+          "documents": 3,
+          "pages": 4,
+          "exactPages": 4,
+          "characters": 1056,
+          "characterErrors": 0,
+          "words": 169,
+          "wordErrors": 0,
+          "cer": 0,
+          "wer": 0,
+          "queries": 18,
+          "correct": 18,
+          "tp": 24,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1,
+          "boxes": 0,
+          "meanIoU": null
+        }
+      },
+      "samples": [
+        {
+          "file": "pdf/lecture-river-scale.pdf",
+          "kind": "native",
+          "pages": [
+            {
+              "pageNum": 1,
+              "characters": 751,
+              "characterErrors": 2,
+              "words": 120,
+              "wordErrors": 2,
+              "ocr": false,
+              "expected": "Лекция 04. Как читать речную шкалу\nСТВОР 04\nУ Клёнового брода водомерная рейка закреплена на каменной опоре. Нуль водомерной рейки отмечает условную высоту, а не дно реки. Поэтому отсчёт 126 см нельзя принимать за глубину у берега.\nПоставьте глаз на высоте воды и подождите, пока пройдёт волна от лодки. Запишите три отсчёта с интервалом 30 секунд. Если край воды качается между делениями, берите середину колебаний, а не самое высокое значение.\nРазность читают со знаком: 126 − 131 = −5 см. В журнале слово «убыль» ставят рядом с числом, чтобы не спутать его с отметкой следующего дня. На полях оставьте место для времени наблюдения.\nДомашнее задание: объясните, почему два поста на одной реке могут показать разные числа при одинаковом подъёме воды.",
+              "actual": "Лекция 04. Как читать речную шкалу\nСТВОР 04\n\nУ Клёнового брода водомерная рейка закреплена на каменной опоре. Нуль\nводомерной рейки отмечает условную высоту, а не дно реки. Поэтому\nотсчёт 126 см нельзя принимать за глубину у берега.\n\nПоставьте глаз на высоте воды и подождите, пока пройдёт волна от лодки.\nЗапишите три отсчёта с интервалом 30 секунд. Если край воды качается\nмежду делениями, берите середину колебаний, а не самое высокое\nзначение.\n\nРазность читают со знаком: 126 - 131 = -5 см. В журнале слово «убыль»\nставят рядом с числом, чтобы не спутать его с отметкой следующего дня.\nНа полях оставьте место для времени наблюдения.\n\nДомашнее задание: объясните, почему два поста на одной реке могут\nпоказать разные числа при одинаковом подъёме воды."
+            },
+            {
+              "pageNum": 2,
+              "characters": 631,
+              "characterErrors": 1,
+              "words": 101,
+              "wordErrors": 1,
+              "ocr": false,
+              "expected": "Лекция 04. Запись после дождя\nПОСТ 17\nПосле ночного дождя старое русло заполнилось не сразу. Дежурная пришла к водомерной рейке в 07:10 и повторила измерение в 07:40. До полудня она не переносила нуль шкалы, хотя нижние деления покрыла глина.\nНа схеме серая полоса шириной 2–3 м отмечает место, где нельзя стоять во время отсчёта. В тетради рядом с отметкой 131 см записали ветер и время прохода лодки. На следующий день эти записи помогли объяснить короткий скачок.\nРезервная метка на опоре выше нуля на 28 см. Если водомерная рейка сместится, сначала проверьте расстояние до резервной метки, а потом начните новую строку журнала.",
+              "actual": "Лекция 04. Запись после дождя\nПОСТ 17\n\nПосле ночного дождя старое русло заполнилось не сразу. Дежурная пришла\nк водомерной рейке в 07:10 и повторила измерение в 07:40. До полудня она\nне переносила нуль шкалы, хотя нижние деления покрыла глина.\n\nНа схеме серая полоса шириной 2-3 м отмечает место, где нельзя стоять во\nвремя отсчёта. В тетради рядом с отметкой 131 см записали ветер и время\nпрохода лодки. На следующий день эти записи помогли объяснить короткий\nскачок.\n\nРезервная метка на опоре выше нуля на 28 см. Если водомерная рейка\nсместится, сначала проверьте расстояние до резервной метки, а потом\nначните новую строку журнала."
+            }
+          ],
+          "queries": [
+            {
+              "query": "СТВОР 04",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0,
+              "iou": 0.74029262519248
+            },
+            {
+              "query": "ПОСТ 17",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0,
+              "iou": 0.7262303223047529
+            },
+            {
+              "query": "водомерн*",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 4,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "кл?нового",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "замер*",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "отсчёт",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 3,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "(?<!\\d)07:[0-5]\\d(?!\\d)",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 2,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "−\\d+\\s*см",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 1,
+              "expected": [1, 0],
+              "actual": [0, 0]
+            },
+            {
+              "query": "(?<!\\d)07:5\\d(?!\\d)",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            }
+          ]
+        },
+        {
+          "file": "pdf/identifier-notes.pdf",
+          "kind": "native",
+          "pages": [
+            {
+              "pageNum": 1,
+              "characters": 788,
+              "characterErrors": 4,
+              "words": 140,
+              "wordErrors": 4,
+              "ocr": false,
+              "expected": "Blue drawer label register\nCOVE-418\nThe label above belongs to the blue drawer. The slip inside the grey drawer reads СOVE-418; its first letter is Cyrillic. Keep the two records separate when copying them into the register.\nA short runner carries QUAY-52. A narrow paper sleeve reads QUAY‑52. The dial log uses QUAY–52 for a span, QUAY—52 in its margin and QUAY−52 in a subtraction note. Write the mark you see, even when the drawer closes over one end.\nThe lower shelf has tag COVE-41B and the spare tray has tag COVE-4I8. A ticket marked LOCK-0O has a zero before the letter O. A ticket marked LOCK-O0 reverses them.\nThe lunch slip says café on the front and café on the carbon copy. The clerk wrote pin+clip on the envelope. Neither mark means that the drawer contains a spare spring.",
+              "actual": "Blue drawer label register\nCOVE-418\n\nThe label above belongs to the blue drawer. The slip inside the grey drawer reads\nСOVE-418; its first letter is Cyrillic. Keep the two records separate when copying\nthem into the register.\n\nA short runner carries QUAY-52. A narrow paper sleeve reads QUAY-52. The dial\nlog uses QUAY-52 for a span, QUAY-52 in its margin and QUAY-52 in a\nsubtraction note. Write the mark you see, even when the drawer closes over one\nend.\n\nThe lower shelf has tag COVE-41B and the spare tray has tag COVE-4I8. A ticket\nmarked LOCK-0O has a zero before the letter O. A ticket marked LOCK-O0\nreverses them.\n\nThe lunch slip says café on the front and café on the carbon copy. The clerk wrote\npin+clip on the envelope. Neither mark means that the drawer contains a spare\nspring."
+            }
+          ],
+          "queries": [
+            {
+              "query": "COVE-418",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0,
+              "iou": 0.7387793423909584
+            },
+            {
+              "query": "cove-418",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "СOVE-418",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "QUAY‑52",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 1,
+              "expected": [1],
+              "actual": [0]
+            },
+            {
+              "query": "LOCK-0O",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "LOCK-00",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "café",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "café",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "pin+clip",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "-4",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 4,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "dr?wer",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 5,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "drawbridge",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "(?<!\\w)QUAY[-‑–—−]52(?!\\d)",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 5,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "QUAY\\s*:\\s*52",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            }
+          ]
+        },
+        {
+          "file": "pdf/legacy-pump-journal.pdf",
+          "kind": "legacy",
+          "pages": [
+            {
+              "pageNum": 1,
+              "characters": 482,
+              "characterErrors": 0,
+              "words": 76,
+              "wordErrors": 0,
+              "ocr": false
+            }
+          ],
+          "queries": [
+            {
+              "query": "Ёмкость",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "ёмкость",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "кран*",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 2,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "бир?у",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "послезавтра",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "лот",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 2,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "бумажн[а-я]+\\s+бир[а-я]+",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            }
+          ]
+        },
+        {
+          "file": "pdf/columns-shift-guide.pdf",
+          "kind": "columns",
+          "pages": [
+            {
+              "pageNum": 1,
+              "characters": 782,
+              "characterErrors": 544,
+              "words": 138,
+              "wordErrors": 102,
+              "ocr": false,
+              "expected": "West gate shift guide\nMorning latch\nThe morning keeper lifts the west latch after the first delivery. Leave the east chain in place until the cart is on level ground.\nTake the red chalk from the tray and draw one short line beside the hinge. If the mark rubs off, note the time on the route card.\nReturn the route card to the small drawer before visiting the yard. The closing keeper checks the latch against that card.\nВечерний обход\nВечерний обход начинают у сарая. Дежурный берёт ключ с синей биркой и оставляет второй ключ в ящике у двери.\nПосле осмотра ворот мел убирают с подоконника. Если на пороге осталась вода, отметьте её уровень на обороте карточки.\nВ конце обхода закрывают ставни. Карточку кладут под план двора, чтобы утром её не унесли вместе с почтой.\nRoute card W7",
+              "actual": "West gate shift guide\n\n\nMorning latch                                 Вечерний обход\n\nThe morning keeper lifts the west latch       Вечерний обход начинают у сарая.\nafter the first delivery. Leave the east      Дежурный берёт ключ с синей биркой\nchain in place until the cart is on level     и оставляет второй ключ в ящике у\nground.                                       двери.\n\n\n\nTake the red chalk from the tray and          После осмотра ворот мел убирают с\ndraw one short line beside the hinge. If      подоконника. Если на пороге\nthe mark rubs off, note the time on the       осталась вода, отметьте её уровень\nroute card.                                   на обороте карточки.\n\n\n\nReturn the route card to the small            В конце обхода закрывают ставни.\ndrawer before visiting the yard. The          Карточку кладут под план двора,\nclosing keeper checks the latch against       чтобы утром её не унесли вместе с\nthat card.                                    почтой.\n\n\n\n\n\n\n\nRoute card W7"
+            }
+          ],
+          "queries": [
+            {
+              "query": "route card",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 3,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "Route card W7",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "keep?r",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 2,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "клю?",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 2,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "padlock*",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "red\\s+chalk",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "route\\s+card\\s+W8",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            }
+          ]
+        },
+        {
+          "file": "pdf/table-pump-readings.pdf",
+          "kind": "table",
+          "pages": [
+            {
+              "pageNum": 1,
+              "characters": 440,
+              "characterErrors": 1,
+              "words": 80,
+              "wordErrors": 1,
+              "ocr": false,
+              "expected": "Workshop pressure readings\nThe bench gauge was read before and after each valve opened. A negative loss means the pressure rose. All readings use the same gauge.\nValve Start, kPa End, kPa Loss, kPa\nA12 104.0 98.5 5.5\nA21 96.0 96.5 −0.5\nB07 112.5 110.0 2.5\nB70 101.0 100.5 0.5\nC03 89.5 89.5 0.0\nValve A21 was checked twice because its handle stuck before the first reading. The log shows the second run. The two B valves feed separate pipes.",
+              "actual": "Workshop pressure readings\n\nThe bench gauge was read before and after each valve opened. A negative loss\nmeans the pressure rose. All readings use the same gauge.\n\n\n\n\n    Valve     Start, kPa     End, kPa     Loss, kPa\n\n    A12       104.0          98.5         5.5\n\n    A21       96.0           96.5         -0.5\n\n    B07       112.5          110.0        2.5\n\n    B70       101.0          100.5        0.5\n\n    C03       89.5           89.5         0.0\n\n\n    Valve A21 was checked twice because its handle stuck before the first reading.\n    The log shows the second run. The two B valves feed separate pipes."
+            }
+          ],
+          "queries": [
+            {
+              "query": "A21",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 2,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "89.5",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 2,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "valv*",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 4,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "(?<![\\d.])−0\\.5(?!\\d)",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 1,
+              "expected": [1],
+              "actual": [0]
+            },
+            {
+              "query": "B07\\s+112\\.5\\s+110\\.0\\s+2\\.5",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "B70\\s+101\\.0\\s+100\\.5\\s+2\\.5",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            }
+          ]
+        },
+        {
+          "file": "pdf/scan-ferry-notice.pdf",
+          "kind": "scan",
+          "pages": [
+            {
+              "pageNum": 1,
+              "characters": 547,
+              "characterErrors": 0,
+              "words": 98,
+              "wordErrors": 0,
+              "ocr": true
+            }
+          ],
+          "queries": [
+            {
+              "query": "keep?r",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 3,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "ticket*",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 3,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "berth*",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "mooring",
+              "match": "glob",
+              "fuzzy": true,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "08:15",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "[0-2]\\d:[0-5]\\d",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "08:(?:30|45)",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            }
+          ]
+        },
+        {
+          "file": "pdf/scan-bindery-copy.jpg",
+          "kind": "scan",
+          "pages": [
+            {
+              "pageNum": 1,
+              "characters": 523,
+              "characterErrors": 0,
+              "words": 78,
+              "wordErrors": 0,
+              "ocr": true
+            }
+          ],
+          "queries": [
+            {
+              "query": "переплётчик",
+              "match": "glob",
+              "fuzzy": true,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "переплётчк",
+              "match": "glob",
+              "fuzzy": true,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "термометр",
+              "match": "glob",
+              "fuzzy": true,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "тетрад*",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 3,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "дощечк",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 2,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "«Липа»",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "жестяно[йе]\\s+коробк[ае]",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            }
+          ]
+        },
+        {
+          "file": "pdf/mixed-greenhouse-round.pdf",
+          "kind": "mixed",
+          "pages": [
+            {
+              "pageNum": 1,
+              "characters": 535,
+              "characterErrors": 48,
+              "words": 97,
+              "wordErrors": 6,
+              "ocr": true,
+              "expected": "Greenhouse evening round\nThe runner waters the two seed trays on the lower bench and leaves the empty can by the tap. The tray of sorrel stays dry until the morning round.\nOpen the small roof vent before closing the side door. The paper strip tied to the handle shows whether the vent is moving. If the strip hangs still, check the wooden stop.\nWrite the temperature on the slate beside the steps. Do not copy yesterday's value from the corner of the board. The slate must be blank before the next shift begins.\nArchive footer GATE-706",
+              "actual": "Archive footer GATE-706\nGreenhouse evening round\nThe runner waters the two seed trays on the lower bench and leaves\nthe empty can by the tap. The tray of sorrel stays dry until the\nmorning round.\nOpen the small roof vent before closing the side door. The paper strip\ntied to the handle shows whether the vent is moving. If the strip\nhangs still, check the wooden stop.\nWrite the temperature on the slate beside the steps. Do not copy\nyesterday's value from the corner of the board. The slate must be\nblank before the next shift begins."
+            }
+          ],
+          "queries": [
+            {
+              "query": "GATE-706",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "GATE-760",
+              "match": "exact",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "roof * before",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "root * before",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "slate",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 2,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "GATE-[0-9]{3}(?!\\d)",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "GATE-[0-9]{4}(?!\\d)",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            }
+          ]
+        },
+        {
+          "file": "office/harbor-bench.pptx",
+          "kind": "office",
+          "pages": [
+            {
+              "pageNum": 1,
+              "characters": 196,
+              "characterErrors": 0,
+              "words": 29,
+              "wordErrors": 0,
+              "ocr": false
+            },
+            {
+              "pageNum": 2,
+              "characters": 118,
+              "characterErrors": 0,
+              "words": 18,
+              "wordErrors": 0,
+              "ocr": false
+            }
+          ],
+          "queries": [
+            {
+              "query": "VFR-2608",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "VFR-26O8",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "запись на ремонт",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "harbor bench",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 2,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "repair",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 4,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "\\$1,845\\.75",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            }
+          ]
+        },
+        {
+          "file": "office/kiln-service.docx",
+          "kind": "office",
+          "pages": [
+            {
+              "pageNum": 1,
+              "characters": 456,
+              "characterErrors": 0,
+              "words": 75,
+              "wordErrors": 0,
+              "ocr": false
+            }
+          ],
+          "queries": [
+            {
+              "query": "KB-4106",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "KB-41O6",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "печь остыла",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "$3,860.50",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "kiln",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 3,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "control panel",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 2,
+              "fp": 0,
+              "fn": 0
+            }
+          ]
+        },
+        {
+          "file": "office/north-quay-ledger.xlsx",
+          "kind": "office",
+          "pages": [
+            {
+              "pageNum": 1,
+              "characters": 286,
+              "characterErrors": 0,
+              "words": 47,
+              "wordErrors": 0,
+              "ocr": false
+            }
+          ],
+          "queries": [
+            {
+              "query": "NQ-7310",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "NQ-731O",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "1121.75",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "1121.57",
+              "match": "substring",
+              "fuzzy": false,
+              "tp": 0,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "\\bNQ-20[0-9]\\b",
+              "match": "regex",
+              "fuzzy": false,
+              "tp": 4,
+              "fp": 0,
+              "fn": 0
+            },
+            {
+              "query": "термолента",
+              "match": "glob",
+              "fuzzy": false,
+              "tp": 1,
+              "fp": 0,
+              "fn": 0
+            }
+          ]
+        }
+      ],
+      "workflow": {
+        "defaultTokens": 3494,
+        "summaryTokens": 39,
+        "summaryExcerpts": 0,
+        "threeWindowsTokens": 1258,
+        "uniqueExcerpts": 15,
+        "repeatedExcerpts": 0,
+        "after200": 40
+      },
+      "register": {
+        "medianColdMs": 140.13895799999955,
+        "medianWarmMs": 68.92545900000187,
+        "workerPeakMiB": 128.453125,
+        "trials": [
+          {
+            "cold": {
+              "ms": 140.2464170000021,
+              "workerPeakMiB": 128.453125
+            },
+            "warm": {
+              "ms": 68.61924999999974,
+              "workerPeakMiB": 87.59375
+            }
+          },
+          {
+            "cold": {
+              "ms": 140.13895799999955,
+              "workerPeakMiB": 126.109375
+            },
+            "warm": {
+              "ms": 69.00704199999745,
+              "workerPeakMiB": 87.5625
+            }
+          },
+          {
+            "cold": {
+              "ms": 139.66233300000022,
+              "workerPeakMiB": 126.34375
+            },
+            "warm": {
+              "ms": 68.08016700000007,
+              "workerPeakMiB": 87.46875
+            }
+          },
+          {
+            "cold": {
+              "ms": 139.24375000000146,
+              "workerPeakMiB": 125.515625
+            },
+            "warm": {
+              "ms": 68.92545900000187,
+              "workerPeakMiB": 87.390625
+            }
+          },
+          {
+            "cold": {
+              "ms": 140.77983400000085,
+              "workerPeakMiB": 125.75
+            },
+            "warm": {
+              "ms": 69.5934159999997,
+              "workerPeakMiB": 87.390625
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
