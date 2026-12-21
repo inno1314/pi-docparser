@@ -14,14 +14,6 @@ Suppose you want to compare the automatic renewal clauses in a folder of contrac
 
 If you already know the page number, the agent can read or view that page directly.
 
-## Why this fork exists
-
-I started this fork because searches in large PDFs were slow and sometimes missed phrases I knew were there.
-
-One example was "Linux Audit Framework" in a 618-page textbook. The phrase was on page 321. The agent got zero matches and no indication that the search had stopped at page 100.
-
-The default is still 100 pages per document. DocParser now reports which pages it searched, flags pages where it couldn't extract text and tells the agent where to continue.
-
 ## Installation
 
 DocParser requires Node.js 22.19 or newer and [LibreOffice](https://www.libreoffice.org/) for Office files. Local document processing doesn't require a separate API key.
