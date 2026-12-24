@@ -266,7 +266,64 @@ export class Candidate {
       .filter(Boolean)
       .join(" ");
     try {
-      return { cold: await sample(false), warm: await sample(true) };
+      const cold = await sample(false);
+      const warm = await sample(true);
+      if (phraseOnly) return { cold, warm };
+
+      const start = performance.now();
+      const { details } = await this.invoke<SearchResponse>("document_search", {
+        ...request,
+        queries: ["dispatch", "inspectiom"],
+        fuzzy: true,
+        ...(this.v5 ? { maxResults: 1 } : { output: "summary" }),
+      });
+      const fuzzyMs = performance.now() - start;
+      const [document] = details.documents;
+      assert.equal(document.cached, true);
+      assert.equal(document.queries[0].total, 240);
+      assert.deepEqual(document.queries[1], { total: 3, pages: [7, 101, 120] });
+      assert.equal(document.hits.length, this.v5 ? 1 : 0);
+
+      const extract = async (format: "text" | "json") => {
+        const begin = performance.now();
+        const { details: artifact } = await this.invoke<{
+          outputDir: string;
+          outputPath: string;
+          cached: boolean;
+        }>("document_parse", {
+          path: request.path,
+          ocr: request.ocr,
+          maxPages: request.maxPages,
+          format,
+          ...(format === "text" ? (this.v5 ? { targetPages: "30-60" } : { pages: "30-60" }) : {}),
+        });
+        const ms = performance.now() - begin;
+        try {
+          const content = await readFile(artifact.outputPath, "utf8");
+          if (format === "text") {
+            assert.deepEqual(
+              Array.from(content.matchAll(/^--- page (\d+) ---$/gm), (m) => Number(m[1])),
+              Array.from({ length: 31 }, (_, i) => i + 30),
+            );
+          } else {
+            const parsed = JSON.parse(content);
+            assert.equal(parsed.pages.length, 120);
+            assert.match(parsed.pages[119].text, /NQ-1439/);
+            assert.equal(
+              parsed.text,
+              parsed.pages.map((p: { text: string }) => p.text).join("\n\n"),
+            );
+          }
+          return { ms, cached: artifact.cached };
+        } finally {
+          await rm(artifact.outputDir, { recursive: true, force: true });
+        }
+      };
+      return {
+        cold,
+        warm,
+        followup: { fuzzyMs, section: await extract("text"), json: await extract("json") },
+      };
     } finally {
       if (previous === undefined) delete process.env.NODE_OPTIONS;
       else process.env.NODE_OPTIONS = previous;

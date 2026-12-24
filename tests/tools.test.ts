@@ -332,7 +332,13 @@ test("folder hits follow the same stream across queries, files and changed windo
     [3, 5],
   );
   const first = await search({ limit: 2 });
+  const continuationCalls = fake.calls.length;
   const second = await search({ offset: first.details.nextOffset, limit: 3 });
+  assert.equal(
+    fake.calls.length - continuationCalls,
+    3,
+    "a bounded continuation should not reopen documents",
+  );
   const third = await search({ offset: second.details.nextOffset, limit: 1 });
   assert.deepEqual([...hits(first), ...hits(second), ...hits(third)], hits(all));
   assert.equal(third.details.nextOffset, null);
@@ -362,10 +368,21 @@ test("folder coverage counts selected pages and preserves the original folder fo
   fake.searchInputs.set("b.pdf", ["alpha"]);
   const partial = await tool.execute("call", request, undefined, undefined, { cwd });
   assert.match(partial.content[0].text, /partial .*3\/4 selected/);
+
+  // Crossing the native hit limit uses a count pass and a bounded reread.
+  for (const name of ["a.pdf", "b.pdf"])
+    fake.searchInputs.set(name, ["alpha ".repeat(120), "beta", "alpha"]);
+  const deep = { ...request, offset: 199, limit: 3 };
+  const boundary = await tool.execute("call", { ...deep, limit: 1 }, undefined, undefined, { cwd });
+  const resumed = await tool.execute("call", deep, undefined, undefined, { cwd });
+  assert.equal(resumed.details.nextOffset, 202);
+  assert.deepEqual(resumed.details.documents[1].hits[0], boundary.details.documents[1].hits[0]);
+  assert.equal(resumed.details.documents[0].hits[0].ordinal, 201);
+  assert.equal(resumed.details.documents[1].hits[1].ordinal, 202);
   await assert.rejects(
     tool.execute(
       "call",
-      request,
+      deep,
       undefined,
       (update: { content: { text: string }[] }) => {
         if (update.content[0].text.startsWith("Reading excerpts")) fake.unknownTotal = true;

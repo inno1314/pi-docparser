@@ -38,6 +38,7 @@ test("published package contains worker runtime and legal/skill assets but no te
     "extensions/docparser/vision-ocr.mjs",
     "extensions/docparser/office-conversion.mjs",
     "extensions/docparser/page-cache.mjs",
+    "extensions/docparser/process-tree.mjs",
     "extensions/docparser/search-match.mjs",
     "licenses/LiteParse-APACHE-2.0.txt",
     "native/vision-ocr.swift",

@@ -10,6 +10,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { cpus, release, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -98,6 +99,11 @@ if (compareUpstream) {
 interface Trial {
   cold: { ms: number; workerPeakMiB: number };
   warm: { ms: number; workerPeakMiB: number };
+  followup?: {
+    fuzzyMs: number;
+    section: { ms: number; cached: boolean };
+    json: { ms: number; cached: boolean };
+  };
 }
 function median(times: number[]) {
   const sorted = times.slice().sort((a, b) => a - b);
@@ -126,6 +132,8 @@ async function measure(candidate: Candidate, root: string) {
   }
   return {
     version: candidate.version,
+    liteparse: createRequire(join(root, "package.json"))("@llamaindex/liteparse/package.json")
+      .version as string,
     sourceSha256: sourceHash.digest("hex"),
     ocr: scan ? ocr : null,
     ...(timed
@@ -194,18 +202,28 @@ try {
     const peak = Math.max(
       ...trials.map((t) => Math.max(t.cold.workerPeakMiB, t.warm.workerPeakMiB)),
     );
+    const followups = trials.flatMap((t) => (t.followup ? [t.followup] : []));
     return {
       ...metrics,
       register: {
         medianColdMs: median(cold),
         medianWarmMs: median(warm),
+        followup: followups.length
+          ? {
+              medianFuzzyMs: median(followups.map((t) => t.fuzzyMs)),
+              medianSectionMs: median(followups.map((t) => t.section.ms)),
+              medianJsonMs: median(followups.map((t) => t.json.ms)),
+              sectionCached: followups.every((t) => t.section.cached),
+              jsonCached: followups.every((t) => t.json.cached),
+            }
+          : undefined,
         workerPeakMiB: peak,
         trials,
       },
     };
   });
   const report = {
-    schema: 2,
+    schema: 3,
     comparison: compareUpstream ? "literal-phrases" : "all-modes",
     excludedQueries,
     recordedAt: new Date().toISOString(),
@@ -229,7 +247,9 @@ try {
   await writeFile(output, JSON.stringify(report, null, 2) + "\n", { flag: "wx" });
   const percent = (n: number | null) => (n === null ? "n/a" : `${(n * 100).toFixed(2)}%`);
   for (const version of versions) {
-    console.log(`\nDocParser ${version.version}`);
+    console.log(
+      `\nDocParser ${version.version} (${version.sourceSha256.slice(0, 8)}) / LiteParse ${version.liteparse}`,
+    );
     if (version.quality)
       console.table(
         Object.entries({ ...version.byKind, all: version.quality }).map(([kind, m]) => ({
@@ -249,6 +269,13 @@ try {
       console.log(
         `120-page search, ${runs} pairs: median cold ${medianColdMs.toFixed(1)} ms, repeated ${medianWarmMs.toFixed(1)} ms; max worker RSS ${workerPeakMiB.toFixed(1)} MiB`,
       );
+      if (version.register.followup) {
+        const { medianFuzzyMs, medianSectionMs, medianJsonMs, sectionCached, jsonCached } =
+          version.register.followup;
+        console.log(
+          `Median follow-ups: fuzzy summary ${medianFuzzyMs.toFixed(1)} ms, pp. 30-60 text ${medianSectionMs.toFixed(1)} ms (cached: ${sectionCached}), full JSON ${medianJsonMs.toFixed(1)} ms (cached: ${jsonCached})`,
+        );
+      }
       if (compareUpstream) console.log(version.workflow);
       else console.table([version.workflow]);
     }

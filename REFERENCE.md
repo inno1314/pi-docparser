@@ -2,7 +2,7 @@
 
 See the [README](./README.md) for installation and examples of what to ask your agent.
 
-DocParser uses [`@llamaindex/liteparse`](https://github.com/run-llama/liteparse) 2.10.1, a Rust/PDFium-based local parser. On macOS 14 or newer, automatic OCR prefers the bundled Apple Vision helper after native-text extraction. Other systems and failed automatic Vision attempts fall back to LiteParse/Tesseract. Tesseract may download missing language data unless local `.traineddata` files are supplied. Configuring `ocrServerUrl` sends OCR work to that server.
+DocParser uses [`@llamaindex/liteparse`](https://github.com/run-llama/liteparse) 2.12.0, a Rust/PDFium-based local parser. On macOS 14 or newer, automatic OCR prefers the bundled Apple Vision helper after native-text extraction. Other systems and failed automatic Vision attempts fall back to LiteParse/Tesseract. Tesseract may download missing language data unless local `.traineddata` files are supplied. Configuring `ocrServerUrl` sends OCR work to that server.
 
 ## What this package provides
 
@@ -139,7 +139,9 @@ Search works on extracted text or OCR, one physical page at a time. Even `exact`
 
 Changing the file or extraction settings such as OCR language, engine, DPI or small-text handling starts a separate cache. Changing the query, format, page budget or selection does not invalidate other pages. `cached: true` in the tool details means no fresh extraction was needed. A partial hit reports `false` even though the cached pages were reused. Office files still need conversion when any requested page is missing. Screenshots are rendered separately.
 
-The cache lives in a private per-user directory (`$TMPDIR/pi-docparser-cache-<uid>`, mode `0700`; override with `PI_DOCPARSER_CACHE_DIR`). On writes, cleanup removes entries unused for seven days and evicts least recently used entries above 256 MiB. Reads refresh the timestamp. Documents opened with a password are never cached. You can delete the cache directory at any time.
+The worker uses Node's built-in SQLite in a private per-user directory (`$TMPDIR/pi-docparser-cache-<uid>`, mode `0700`; override with `PI_DOCPARSER_CACHE_DIR`). One transaction stores all new pages for a request. Oversized pages skip caching. On writes, cleanup removes entries unused for seven days and evicts the least recently used entries above 256 MiB of payloads. Reads refresh the timestamp. Documents opened with a password are never cached. If the cache is unavailable the worker extracts text normally. You can delete the cache directory at any time.
+
+The first request after upgrading from the per-file JSON cache extracts pages again. Older cache files are not read by this version. Remove the old cache directory before upgrading if you want to reclaim its space.
 
 ### Render pages for visual inspection
 
@@ -256,7 +258,7 @@ Safety budgets:
 - saved screenshot: 25 MiB per PNG and 64 MiB per screenshot job
 - inline screenshot images: 3 MiB per PNG and 12 MiB raw total per tool result
 - worker request/response: 64 KiB/1 MiB, with a 64 KiB retained stderr tail
-- native operation timeout: one internal, non-configurable 10-minute deadline, starting when the job reaches the front of the queue
+- native operation timeout: a 10-minute deadline starting when the job reaches the front of the queue, with a separate 2-minute timeout for LibreOffice conversion
 
 A PNG omitted from inline image blocks because of the inline limits is still saved, and its path is returned for follow-up inspection.
 
@@ -288,7 +290,7 @@ This package supports LiteParse's local formats, including:
 - XLS / XLSX / XLSM / ODS / CSV / TSV / Numbers
 - PNG / JPG / JPEG / GIF / BMP / TIFF / WebP / SVG
 
-LiteParse 2.10.1 handles image conversion natively, with no external image-conversion tool required. Many Office, presentation, and spreadsheet formats still require LibreOffice.
+LiteParse handles image conversion natively, with no external image-conversion tool required. Many Office, presentation, and spreadsheet formats still require LibreOffice.
 
 ## Tool behavior notes
 
@@ -380,7 +382,7 @@ Run `bun run bench` from a development checkout after installing the locked depe
 
 This package depends on:
 
-- [`@llamaindex/liteparse`](https://github.com/run-llama/liteparse) 2.10.1
+- [`@llamaindex/liteparse`](https://github.com/run-llama/liteparse) 2.12.0
 - license: Apache-2.0
 - purpose: local document parsing, OCR, screenshots, search, and conversion support
 

@@ -1,9 +1,10 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -17,6 +18,13 @@ import {
 } from "./native-protocol.mjs";
 import { STDERR_TAIL_MAX_BYTES, WORKER_TIMEOUT_MS } from "./constants.ts";
 import { nativeWorkerExecutable, nodeSetupHint } from "./native-runtime.mjs";
+import {
+  OFFICE_TIMEOUT_FD,
+  OFFICE_TIMEOUT_MESSAGE_MAX_CHARS,
+  OFFICE_TIMEOUT_PIPE_ENV,
+  needsOfficeConversion,
+} from "./office-conversion.mjs";
+import { TEARDOWN_LIMIT_MS, terminateProcessTree } from "./process-tree.mjs";
 import type {
   NativeExecuteOptions,
   NativeExecutor,
@@ -107,14 +115,6 @@ type QueueEntry = {
   ownsStaging?: boolean;
 };
 
-const TERMINATION_GRACE_MS = 2_000;
-const TEARDOWN_LIMIT_MS = 5_000;
-const POLL_MS = 40;
-
-function delay(milliseconds: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds));
-}
-
 function stderrSuffix(stderr: Buffer): string {
   const text = stderr.toString("utf8").trim();
   return text ? ` Worker stderr: ${text}` : "";
@@ -127,93 +127,6 @@ function appendTail(current: Buffer, chunk: Buffer): Buffer {
   return combined.byteLength <= STDERR_TAIL_MAX_BYTES
     ? combined
     : combined.subarray(combined.byteLength - STDERR_TAIL_MAX_BYTES);
-}
-
-function isProcessGroupAlive(pid: number): boolean {
-  try {
-    process.kill(-pid, 0);
-    return true;
-  } catch (error) {
-    return !(
-      error &&
-      typeof error === "object" &&
-      "code" in error &&
-      (error as NodeJS.ErrnoException).code === "ESRCH"
-    );
-  }
-}
-
-async function waitUntil(predicate: () => boolean, deadline: number): Promise<boolean> {
-  while (Date.now() < deadline) {
-    if (predicate()) return true;
-    await delay(Math.min(POLL_MS, Math.max(1, deadline - Date.now())));
-  }
-  return predicate();
-}
-
-async function terminatePosixTree(
-  child: ChildProcess,
-  closeState: { closed: boolean },
-): Promise<boolean> {
-  const pid = child.pid;
-  if (!pid) return closeState.closed;
-  const started = Date.now();
-  const graceDeadline = started + TERMINATION_GRACE_MS;
-  const finalDeadline = started + TEARDOWN_LIMIT_MS;
-  try {
-    process.kill(-pid, "SIGTERM");
-  } catch (error) {
-    if (
-      !error ||
-      typeof error !== "object" ||
-      !("code" in error) ||
-      (error as NodeJS.ErrnoException).code !== "ESRCH"
-    ) {
-      // Probe below determines whether teardown is uncertain.
-    }
-  }
-
-  await waitUntil(() => !isProcessGroupAlive(pid), graceDeadline);
-  if (isProcessGroupAlive(pid)) {
-    try {
-      process.kill(-pid, "SIGKILL");
-    } catch (error) {
-      if (
-        !error ||
-        typeof error !== "object" ||
-        !("code" in error) ||
-        (error as NodeJS.ErrnoException).code !== "ESRCH"
-      ) {
-        // Probe below determines whether teardown is uncertain.
-      }
-    }
-  }
-
-  return waitUntil(() => closeState.closed && !isProcessGroupAlive(pid), finalDeadline);
-}
-
-async function terminateWindowsTree(
-  child: ChildProcess,
-  closeState: { closed: boolean },
-): Promise<boolean> {
-  const pid = child.pid;
-  if (!pid) return closeState.closed;
-  let taskkillClosed = true;
-  if (!closeState.closed && child.exitCode === null && child.signalCode === null) {
-    taskkillClosed = false;
-    const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
-      stdio: "ignore",
-      windowsHide: true,
-    });
-    killer.once("close", () => {
-      taskkillClosed = true;
-    });
-    killer.once("error", () => {
-      taskkillClosed = true;
-    });
-  }
-  const deadline = Date.now() + TEARDOWN_LIMIT_MS;
-  return waitUntil(() => closeState.closed && taskkillClosed, deadline);
 }
 
 class NativeExecutorImpl implements NativeExecutor {
@@ -394,16 +307,20 @@ class NativeExecutorImpl implements NativeExecutor {
     let responseError: unknown;
 
     const executable = nativeWorkerExecutable();
+    const officeJob = needsOfficeConversion(entry.job.inputPath);
     const child = spawn(executable, [workerPath], {
-      stdio: ["ignore", "pipe", "pipe", "pipe", "pipe"],
+      stdio: officeJob
+        ? ["ignore", "pipe", "pipe", "pipe", "pipe", "pipe"]
+        : ["ignore", "pipe", "pipe", "pipe", "pipe"],
       detached: process.platform !== "win32",
       windowsHide: true,
+      env: officeJob ? { ...process.env, [OFFICE_TIMEOUT_PIPE_ENV]: "1" } : undefined,
     });
     let resolveTeardownCompletion!: (value: boolean) => void;
     const teardownCompletion = new Promise<boolean>((resolve) => {
       resolveTeardownCompletion = resolve;
     });
-    const trigger = (error: NativeExecutionError, terminate: boolean): void => {
+    const trigger = (error: NativeExecutionError, graceMs?: number): void => {
       if (terminalError) return;
       if (
         closeState.closed &&
@@ -411,15 +328,8 @@ class NativeExecutorImpl implements NativeExecutor {
       )
         return;
       terminalError = error;
-      if (terminate) {
-        teardownPromise =
-          process.platform === "win32"
-            ? terminateWindowsTree(child, closeState)
-            : terminatePosixTree(child, closeState);
-        void teardownPromise.then(resolveTeardownCompletion, () =>
-          resolveTeardownCompletion(false),
-        );
-      }
+      teardownPromise = terminateProcessTree(child, closeState, graceMs);
+      void teardownPromise.then(resolveTeardownCompletion, () => resolveTeardownCompletion(false));
     };
     const exitPromise = new Promise<void>((resolve) => {
       child.once("exit", (code, signal) => {
@@ -431,7 +341,6 @@ class NativeExecutorImpl implements NativeExecutor {
             new NativeCrashError(
               `Native worker crashed${signal ? ` from signal ${signal}` : ` with exit code ${code}`}.`,
             ),
-            true,
           );
         }
         resolve();
@@ -468,6 +377,34 @@ class NativeExecutorImpl implements NativeExecutor {
         stderr = appendTail(stderr, Buffer.from(chunk));
       });
 
+    if (officeJob) {
+      // Only the Office launcher writes to this pipe. Neither the document
+      // output nor diagnostics can request termination.
+      const notice = child.stdio.at(OFFICE_TIMEOUT_FD);
+      if (notice && "setEncoding" in notice) {
+        // Allow a full Windows executable path so redaction precedes truncation.
+        const noticeLimit = 64 * 1024;
+        let message = "";
+        notice.setEncoding("utf8").on("data", (chunk: string) => {
+          message += chunk.slice(0, noticeLimit - message.length);
+        });
+        notice.once("error", (error) => {
+          trigger(
+            new NativeProtocolError("Could not read the Office timeout notice.", { cause: error }),
+          );
+        });
+        notice.once("end", () => {
+          if (!message) return;
+          if (protectedJob) {
+            message = message.replaceAll(protectedJob, "[redacted]");
+            const escaped = JSON.stringify(protectedJob).slice(1, -1);
+            if (escaped !== protectedJob) message = message.replaceAll(escaped, "[redacted]");
+          }
+          trigger(new NativeOperationError(message.slice(0, OFFICE_TIMEOUT_MESSAGE_MAX_CHARS)), 0);
+        });
+      }
+    }
+
     const responsePipe = child.stdio[4];
     const requestPipe = child.stdio[3];
     if (
@@ -475,7 +412,7 @@ class NativeExecutorImpl implements NativeExecutor {
       typeof responsePipe === "number" ||
       !(Symbol.asyncIterator in responsePipe)
     ) {
-      trigger(new NativeProtocolError("Native worker response pipe is unavailable."), true);
+      trigger(new NativeProtocolError("Native worker response pipe is unavailable."));
     }
     const responsePromise =
       responsePipe && typeof responsePipe !== "number" && Symbol.asyncIterator in responsePipe
@@ -507,7 +444,6 @@ class NativeExecutorImpl implements NativeExecutor {
                     : new NativeProtocolError(`Invalid native worker response: ${message}`, {
                         cause: error,
                       }),
-                  true,
                 );
               }
               return undefined;
@@ -515,14 +451,13 @@ class NativeExecutorImpl implements NativeExecutor {
         : Promise.resolve(undefined);
 
     if (!requestPipe || typeof requestPipe === "number" || !("end" in requestPipe)) {
-      trigger(new NativeProtocolError("Native worker request pipe is unavailable."), true);
+      trigger(new NativeProtocolError("Native worker request pipe is unavailable."));
     } else {
       requestPipe.once("error", (error) => {
         trigger(
           new NativeProtocolError(`Failed to send native worker request: ${error.message}`, {
             cause: error,
           }),
-          true,
         );
       });
       requestPipe.end(requestFrame);
@@ -530,13 +465,13 @@ class NativeExecutorImpl implements NativeExecutor {
 
     const timeout = setTimeout(
       () => {
-        trigger(new NativeTimeoutError(this.timeoutMs), true);
+        trigger(new NativeTimeoutError(this.timeoutMs));
       },
       Math.max(1, timeoutDeadline - Date.now()),
     );
-    const onAbort = () => trigger(new NativeCancellationError(), true);
-    entry.cancelActive = (error) => trigger(error, true);
-    if (entry.activeCancellation) trigger(entry.activeCancellation, true);
+    const onAbort = () => trigger(new NativeCancellationError());
+    entry.cancelActive = trigger;
+    if (entry.activeCancellation) trigger(entry.activeCancellation);
     entry.signal?.addEventListener("abort", onAbort, { once: true });
     if (entry.signal?.aborted) onAbort();
 

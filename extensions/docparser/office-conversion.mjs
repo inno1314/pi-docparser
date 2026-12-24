@@ -2,10 +2,12 @@
 
 import { spawn } from "node:child_process";
 import { access, mkdir, readdir, rm, stat } from "node:fs/promises";
-import { constants as fsConstants } from "node:fs";
+import { constants as fsConstants, createWriteStream } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, extname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+
+import { TEARDOWN_LIMIT_MS, terminateProcessTree } from "./process-tree.mjs";
 
 export const OFFICE_EXTENSIONS = new Set([
   ".doc",
@@ -46,6 +48,11 @@ const LIBREOFFICE_PATH_ENV = "PI_DOCPARSER_LIBREOFFICE_PATH";
 const CONVERSION_TIMEOUT_MS = 120_000;
 const STDERR_MAX_BYTES = 64 * 1024;
 
+// The executor opens a private write pipe at this fd, only for Office jobs.
+export const OFFICE_TIMEOUT_FD = 5;
+export const OFFICE_TIMEOUT_PIPE_ENV = "PI_DOCPARSER_INTERNAL_OFFICE_TIMEOUT";
+export const OFFICE_TIMEOUT_MESSAGE_MAX_CHARS = 16 * 1024;
+
 export class OfficeConversionError extends Error {
   /** @param {string} message @param {unknown} [cause] */
   constructor(message, cause) {
@@ -53,6 +60,8 @@ export class OfficeConversionError extends Error {
     this.name = "OfficeConversionError";
   }
 }
+
+class OfficeTeardownError extends OfficeConversionError {}
 
 /** @param {string} inputPath */
 export function needsOfficeConversion(inputPath) {
@@ -116,7 +125,7 @@ export async function resolveLibreOfficeCommand() {
 
 export async function probeLibreOffice() {
   const command = await resolveLibreOfficeCommand();
-  await execute(command, ["--headless", "--version"], 8_000);
+  await runOfficeCommand(command, ["--headless", "--version"], 8_000);
   return command;
 }
 
@@ -142,24 +151,55 @@ async function expectedPdf(inputPath, outputDir) {
   throw new OfficeConversionError("LibreOffice did not produce a PDF output.");
 }
 
-/** @param {string} command @param {string[]} args @param {number} timeoutMs */
-function execute(command, args, timeoutMs) {
+/**
+ * @param {string} command
+ * @param {string[]} args
+ * @param {number} timeoutMs
+ * @param {number} [workerTimeoutFd]
+ */
+export function runOfficeCommand(command, args, timeoutMs, workerTimeoutFd) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+    const child = spawn(command, args, {
+      stdio: ["ignore", "ignore", "pipe"],
+      detached: workerTimeoutFd === undefined && process.platform !== "win32",
+      windowsHide: true,
+      env:
+        workerTimeoutFd === undefined
+          ? undefined
+          : { ...process.env, [OFFICE_TIMEOUT_PIPE_ENV]: undefined },
+    });
+    const closeState = { closed: false };
     /** @type {Buffer[]} */
     const stderr = [];
     let stderrBytes = 0;
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      reject(
-        new OfficeConversionError(
-          `LibreOffice timed out after ${timeoutMs / 1000} seconds: "${command}".`,
-        ),
-      );
+    let timedOut = false;
+    const timer = setTimeout(async () => {
+      timedOut = true;
+      const message = `LibreOffice timed out after ${timeoutMs / 1000} seconds: "${command}".`;
+      if (workerTimeoutFd !== undefined) {
+        // Leave cleanup to the executor. Killing the worker group here would
+        // race the timeout message and report a crash.
+        const notice = createWriteStream("", { fd: workerTimeoutFd });
+        notice.once("error", () => process.exit(1));
+        notice.end(message);
+        // Keep the worker alive if LibreOffice closes before the executor
+        // reads the notice. If the executor stops responding, exit as a crash.
+        setTimeout(() => process.exit(1), TEARDOWN_LIMIT_MS);
+        return;
+      }
+
+      if (await terminateProcessTree(child, closeState, 0)) {
+        reject(new OfficeConversionError(message));
+      } else {
+        child.stderr.destroy();
+        child.unref();
+        reject(new OfficeTeardownError(`${message} Process-tree teardown remained uncertain.`));
+      }
     }, timeoutMs);
     timer.unref();
 
     child.on("error", (error) => {
+      if (timedOut) return;
       clearTimeout(timer);
       reject(
         new OfficeConversionError(
@@ -175,6 +215,8 @@ function execute(command, args, timeoutMs) {
       stderrBytes += bounded.byteLength;
     });
     child.on("close", (code, signal) => {
+      closeState.closed = true;
+      if (timedOut) return;
       clearTimeout(timer);
       if (code === 0) {
         resolve(undefined);
@@ -207,7 +249,7 @@ export async function convertOfficeToPdf(inputPath, stagingDir) {
   const profileUrl = pathToFileURL(profileDir).href;
 
   try {
-    await execute(
+    await runOfficeCommand(
       command,
       [
         "--headless",
@@ -219,6 +261,7 @@ export async function convertOfficeToPdf(inputPath, stagingDir) {
         inputPath,
       ],
       CONVERSION_TIMEOUT_MS,
+      process.env[OFFICE_TIMEOUT_PIPE_ENV] === "1" ? OFFICE_TIMEOUT_FD : undefined,
     );
     const pdfPath = await expectedPdf(inputPath, outputDir);
     if (relative(root, pdfPath).startsWith("..")) {
@@ -226,7 +269,9 @@ export async function convertOfficeToPdf(inputPath, stagingDir) {
     }
     return pdfPath;
   } catch (error) {
-    await rm(root, { recursive: true, force: true }).catch(() => undefined);
+    if (!(error instanceof OfficeTeardownError)) {
+      await rm(root, { recursive: true, force: true }).catch(() => undefined);
+    }
     throw error;
   }
 }

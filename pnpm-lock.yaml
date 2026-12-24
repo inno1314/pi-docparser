@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@llamaindex/liteparse':
-        specifier: 2.10.1
-        version: 2.10.1
+        specifier: 2.12.0
+        version: 2.12.0
     devDependencies:
       '@earendil-works/pi-ai':
         specifier: 0.83.0
@@ -332,46 +332,46 @@ packages:
       '@modelcontextprotocol/sdk':
         optional: true
 
-  '@llamaindex/liteparse-darwin-arm64@2.10.1':
-    resolution: {integrity: sha512-eEngfnfRnKK/0COwehkOl/uWAS/3QMWc84mnJyytNlpxiFnn1lGNVpwB08MagQXX2iRxi/md9BcfVFKGIQuUAA==}
+  '@llamaindex/liteparse-darwin-arm64@2.12.0':
+    resolution: {integrity: sha512-ELwUvAc8nmCKzcQ3cD+SSTgma4rvIF1Kgd7Yr5Cfle/qc04yyzGNvDyPKJz5sv2SipVmGugUSlx/UOuuK9ifcw==}
     cpu: [arm64]
     os: [darwin]
 
-  '@llamaindex/liteparse-darwin-x64@2.10.1':
-    resolution: {integrity: sha512-LDOCuPLarZzkePDBM1by9bHreP8qPt9oJtyVVULbwHXI23420P2FLYFYxiXEm3cYgfRGPvuZon0ietXjezTD3w==}
+  '@llamaindex/liteparse-darwin-x64@2.12.0':
+    resolution: {integrity: sha512-LBH+Tbm70PLnXQODDW0ljhVlEk+CJrRjc4eSb9t5ykZ6I029+AZ6LKkkeIiZy0bcweulpemyhOe6uN2bCV1PcA==}
     cpu: [x64]
     os: [darwin]
 
-  '@llamaindex/liteparse-linux-arm64-gnu@2.10.1':
-    resolution: {integrity: sha512-9CWqV6rD+J8Bm6n7k3Wpnll+eli78NLnWwfLuO5guC6nDJBNP1r39KBXGD60Sprq3R0vWAOkVV+HuEjZcc2lTQ==}
+  '@llamaindex/liteparse-linux-arm64-gnu@2.12.0':
+    resolution: {integrity: sha512-qMmhRXoqUDQmuo3Yn6X/P4OTkXcatN+DJa729uhnAj9UncSuLAkYRWfduD3cwlsVl0l0JMfPwFgUNz8+jjaJKg==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@llamaindex/liteparse-linux-x64-gnu@2.10.1':
-    resolution: {integrity: sha512-O5Ep8Ykpb4caJsIP3/ohdyWQiXMhjfkxI1oVW7UtnBG8iDsqjQCTYSvcOmnRib7E4ud1dqy+T8m5vAtUcTwA4w==}
+  '@llamaindex/liteparse-linux-x64-gnu@2.12.0':
+    resolution: {integrity: sha512-ENG2K/JeRtAJaDTzuJvfmtOH2ENnorrAJ+3w4F6RzolvSQmNhOxPcYRrrpeXGM5ISi617yeBAli7EFhlu/qgqg==}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@llamaindex/liteparse-linux-x64-musl@2.10.1':
-    resolution: {integrity: sha512-3BMr+6a7YBBtD1kiBQR9VAroqWP9iBzuCX3H9CCkwxL61j+ldPbpdTzf75jhXo1/KkDN6eP6A9ntKDfZX1I0dg==}
+  '@llamaindex/liteparse-linux-x64-musl@2.12.0':
+    resolution: {integrity: sha512-sdXB7i1q/CStSeUHF5Q4P5YPya8uVIbwgAyZJNtBVk8PKv0H6jkhMFhhhzd1RpEskJJ21a9DZLBa3yKReYUM1A==}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@llamaindex/liteparse-win32-arm64-msvc@2.10.1':
-    resolution: {integrity: sha512-eFzr8i8XaiMJ/jaKr3IeGVnpxoF2dcG5BhMkmf1VfuYSxTEFYKa6i+0tMbfdiiPlLBrOsJl2zw8YVr4jydeQmw==}
+  '@llamaindex/liteparse-win32-arm64-msvc@2.12.0':
+    resolution: {integrity: sha512-4eNjYDPPFA5o/MIEOGLLhH3H7VQv+m6+EH4dgILXmHfDRSExBDvFm2jCwUBD7+yvx9MXZwkP0I0IXcBOFiDiNQ==}
     cpu: [arm64]
     os: [win32]
 
-  '@llamaindex/liteparse-win32-x64-msvc@2.10.1':
-    resolution: {integrity: sha512-f+TnS0kBR9PW4fj+UIsksy2aMW4aM64IpsvEV3828aQvk3zi/fc32r5ZY+WtHoyfxXJLSxN4qmD9aWNseTGDNw==}
+  '@llamaindex/liteparse-win32-x64-msvc@2.12.0':
+    resolution: {integrity: sha512-pF+p/x+fBwdFqOLeeSzDCUul0VOh6CM/LYE4+80TyqwWC/jTXkypXzeI4B9Vj7mC8WxNhR/EdHotrRxOvz2D4g==}
     cpu: [x64]
     os: [win32]
 
-  '@llamaindex/liteparse@2.10.1':
-    resolution: {integrity: sha512-BhkY1sBzBX9W5VyrTFMMeJ0mE/Hcu3bXFhesTSWTKIHT7F0OneurGa+30tLPNLbWd5M6Jg2EsQsALprDLArz+Q==}
+  '@llamaindex/liteparse@2.12.0':
+    resolution: {integrity: sha512-Tgay0LlZIAAuJVWYd7vIpaE46zJG4riYSB2v06eDZalF8bu1PJBHh4XtOYkod954TeuJA7ilJ/I/akkcWt4+mg==}
     engines: {node: '>=18.0.0'}
     hasBin: true
 
@@ -1497,38 +1497,38 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@llamaindex/liteparse-darwin-arm64@2.10.1':
+  '@llamaindex/liteparse-darwin-arm64@2.12.0':
     optional: true
 
-  '@llamaindex/liteparse-darwin-x64@2.10.1':
+  '@llamaindex/liteparse-darwin-x64@2.12.0':
     optional: true
 
-  '@llamaindex/liteparse-linux-arm64-gnu@2.10.1':
+  '@llamaindex/liteparse-linux-arm64-gnu@2.12.0':
     optional: true
 
-  '@llamaindex/liteparse-linux-x64-gnu@2.10.1':
+  '@llamaindex/liteparse-linux-x64-gnu@2.12.0':
     optional: true
 
-  '@llamaindex/liteparse-linux-x64-musl@2.10.1':
+  '@llamaindex/liteparse-linux-x64-musl@2.12.0':
     optional: true
 
-  '@llamaindex/liteparse-win32-arm64-msvc@2.10.1':
+  '@llamaindex/liteparse-win32-arm64-msvc@2.12.0':
     optional: true
 
-  '@llamaindex/liteparse-win32-x64-msvc@2.10.1':
+  '@llamaindex/liteparse-win32-x64-msvc@2.12.0':
     optional: true
 
-  '@llamaindex/liteparse@2.10.1':
+  '@llamaindex/liteparse@2.12.0':
     dependencies:
       commander: 12.1.0
     optionalDependencies:
-      '@llamaindex/liteparse-darwin-arm64': 2.10.1
-      '@llamaindex/liteparse-darwin-x64': 2.10.1
-      '@llamaindex/liteparse-linux-arm64-gnu': 2.10.1
-      '@llamaindex/liteparse-linux-x64-gnu': 2.10.1
-      '@llamaindex/liteparse-linux-x64-musl': 2.10.1
-      '@llamaindex/liteparse-win32-arm64-msvc': 2.10.1
-      '@llamaindex/liteparse-win32-x64-msvc': 2.10.1
+      '@llamaindex/liteparse-darwin-arm64': 2.12.0
+      '@llamaindex/liteparse-darwin-x64': 2.12.0
+      '@llamaindex/liteparse-linux-arm64-gnu': 2.12.0
+      '@llamaindex/liteparse-linux-x64-gnu': 2.12.0
+      '@llamaindex/liteparse-linux-x64-musl': 2.12.0
+      '@llamaindex/liteparse-win32-arm64-msvc': 2.12.0
+      '@llamaindex/liteparse-win32-x64-msvc': 2.12.0
 
   '@mariozechner/clipboard-darwin-arm64@0.3.9':
     optional: true

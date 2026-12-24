@@ -3,6 +3,7 @@ import { stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { MAX_RESULTS } from "./constants.ts";
 import { describeCoverage, type CoverageReport } from "./coverage.ts";
 import { appendDoctorHint, isDependencySetupMessage } from "./deps.ts";
 import { listSearchFiles, type SearchTarget } from "./input.ts";
@@ -73,7 +74,13 @@ export async function searchDocuments(
   const report: SearchReport = { documents: [], results: [], candidates: [] };
   const { documents, results, candidates } = report;
   const { window } = request;
-  const deep = target.folder && window !== undefined && window.offset > 0;
+  // A bounded global prefix can be merged in one pass. Each file contributes
+  // at most that many hits, regardless of the distribution across queries.
+  const merge = target.documents.length > 1 && window !== undefined;
+  const prefix =
+    merge && window.offset <= MAX_RESULTS - window.limit ? window.offset + window.limit : 0;
+  const deep = merge && !prefix;
+  let slice = merge ? (prefix ? { offset: 0, limit: prefix } : undefined) : window;
   const versions: (string | undefined)[] = [];
   const run = (source: Source, slice: HitWindow | undefined) =>
     executor.execute(
@@ -93,7 +100,7 @@ export async function searchDocuments(
     if (deep) versions.push(await revision(source.resolvedPath));
     let result: NativeSearchResult;
     try {
-      result = await run(source, deep ? undefined : window);
+      result = await run(source, slice);
     } catch (error) {
       if (
         !target.folder ||
@@ -117,17 +124,24 @@ export async function searchDocuments(
     };
     documents.push(document);
     results.push({ document, info });
-    if (window && !deep && result.hits.length) {
+    if (slice && result.hits.length) {
       candidates.push(...entries(document, result));
-      if (target.folder) {
-        // Each worker already interleaves its queries. Stable merge by round
-        // keeps path/query order, and a later file can only displace tail hits.
+      if (prefix) {
         candidates.sort((a, b) => a.round - b.round);
-        if (candidates.length > window.limit) candidates.length = window.limit;
+        if (candidates.length >= prefix) {
+          candidates.length = prefix;
+          // Later files lose ties in the final round. Once the first round
+          // fills the prefix the remaining files only need to return counts.
+          const limit = Math.min(prefix, candidates[prefix - 1].round * request.queries.length);
+          slice = limit ? { offset: 0, limit } : undefined;
+        }
       }
     }
   }
-  if (!deep || !window) return report;
+  if (!deep || !window) {
+    if (prefix && window?.offset) candidates.splice(0, window.offset);
+    return report;
+  }
 
   const counts = results.flatMap(({ document }) => document.queries.map((q) => q.total));
   const { skipped, order } = roundRobinWindow(counts, window.offset, window.limit);

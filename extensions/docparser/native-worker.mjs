@@ -27,7 +27,6 @@ import { applyVisionOcr, VisionOcrError } from "./vision-ocr.mjs";
 const PARSED_ARTIFACT_MAX_BYTES = 256 * 1024 * 1024;
 const SCREENSHOT_FILE_MAX_BYTES = 25 * 1024 * 1024;
 const SCREENSHOT_JOB_MAX_BYTES = 64 * 1024 * 1024;
-const MAX_PAGE_NUMBER = 2 ** 32 - 1;
 
 /** @param {string} path @param {string} label */
 async function requireAbsent(path, label) {
@@ -104,15 +103,15 @@ async function parseWithConfiguredOcr(request, liteparse, inputPath, config) {
       quiet: true,
     });
     try {
-      return await applyVisionOcr({
+      await applyVisionOcr({
         parser: renderParser,
         inputPath,
-        parseResult: fastResult,
         pages: ocrPages,
         stagingDir,
         ocrLanguage: config.ocrLanguage,
         numWorkers: /** @type {number} */ (wireConfig.numWorkers),
       });
+      return fastResult;
     } catch (error) {
       if (engine === "vision") throw error;
     }
@@ -122,50 +121,13 @@ async function parseWithConfiguredOcr(request, liteparse, inputPath, config) {
 }
 
 /**
- * Counts the document's pages by probing single pages: exponential search
- * past the last known page, then binary search. Each probe parses one page
- * without OCR, so this costs milliseconds even for long documents.
- * @param {typeof import("@llamaindex/liteparse")} liteparse
- * @param {string} inputPath
- * @param {string | undefined} password
- * @param {number} lastKnownPage a page number known to exist, or 0
- */
-async function countPages(liteparse, inputPath, password, lastKnownPage) {
-  /** @param {number} pageNum */
-  const exists = async (pageNum) =>
-    (
-      await new liteparse.LiteParse({
-        quiet: true,
-        ocrEnabled: false,
-        maxPages: 1,
-        targetPages: String(pageNum),
-        password,
-      }).parse(inputPath)
-    ).pages.some((page) => page.pageNum === pageNum);
-  let low = lastKnownPage;
-  let high = Math.min(MAX_PAGE_NUMBER, Math.max(1, low * 2));
-  while (high > low && (await exists(high))) {
-    low = high;
-    high = Math.min(MAX_PAGE_NUMBER, high * 2);
-  }
-  while (high - low > 1) {
-    const middle = Math.floor((low + high) / 2);
-    if (await exists(middle)) low = middle;
-    else high = middle;
-  }
-  return low;
-}
-
-/**
- * Convert once and extract missing pages in one batch. Never count pages
- * again when the document length was already established.
+ * Convert once and extract missing pages in one batch. LiteParse reports the
+ * source page count before filtering, including out-of-range selections.
  * @param {Record<string, unknown>} request
- * @param {typeof import("@llamaindex/liteparse")} liteparse
  * @param {number[] | undefined} missing
- * @param {number | null} totalPages
- * @param {number} lastKnownPage
  */
-async function parseDocument(request, liteparse, missing, totalPages, lastKnownPage) {
+async function parseDocument(request, missing) {
+  const liteparse = await loadLiteParse();
   const config = liteParseConfig(request);
   if (missing) {
     config.targetPages = missing.join(",");
@@ -177,19 +139,8 @@ async function parseDocument(request, liteparse, missing, totalPages, lastKnownP
     /** @type {string} */ (request.stagingDir),
   );
   if (inputPath !== sourceInputPath) config.password = undefined;
-  const parseResult = await parseWithConfiguredOcr(request, liteparse, inputPath, config);
-  if (totalPages === null) {
-    for (const page of parseResult.pages) lastKnownPage = Math.max(lastKnownPage, page.pageNum);
-    const parsed = parseResult.pages.length;
-    // A short parse from page 1 with no gaps ended at the last page.
-    totalPages =
-      !config.targetPages &&
-      parsed === lastKnownPage &&
-      parsed < /** @type {number} */ (config.maxPages)
-        ? parsed
-        : await countPages(liteparse, inputPath, config.password, lastKnownPage).catch(() => null);
-  }
-  return { pages: projectDocumentPages(parseResult.pages), totalPages };
+  const { pages, totalPages } = await parseWithConfiguredOcr(request, liteparse, inputPath, config);
+  return { pages: projectDocumentPages(pages), totalPages: totalPages ?? null };
 }
 
 /** @param {Record<string, unknown>} request */
@@ -201,9 +152,7 @@ async function runParse(request) {
   const { pages, totalPages, cached } = await loadDocumentPages(request);
   const outputFormat = /** @type {{outputFormat: "text" | "json"}} */ (request.config).outputFormat;
   const metadata = await writeParseOutputFile(
-    outputFormat === "json"
-      ? { pages, text: pages.map((page) => page.text).join("\n\n") }
-      : { pages },
+    { pages },
     outputFormat,
     partialPath,
     outputPath,
@@ -218,9 +167,9 @@ async function runParse(request) {
   await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
   return {
     pageCount: metadata.pageCount,
-    pageNumbers: pageNumbers.sort((a, b) => a - b),
+    pageNumbers,
     totalPages,
-    emptyPages: emptyPages.sort((a, b) => a - b),
+    emptyPages,
     outputBytes: metadata.bytes,
     outputPath,
     cached,
@@ -236,52 +185,54 @@ async function runParse(request) {
 async function loadDocumentPages(request) {
   const inputPath = /** @type {string} */ (request.inputPath);
   const config = /** @type {Record<string, unknown>} */ (request.config);
-  const cache = await openPageCache(inputPath, config);
-  const total = cache?.totalPages ?? null;
-  /** @type {import("./parse-output.mjs").DocumentPage[]} */
-  const reused = [];
-  /** @type {number[]} */
-  const missing = [];
-  if (cache) {
-    // The protocol guarantees a sorted, distinct selection of at most 1000 pages.
-    const selected = /** @type {string | undefined} */ (config.targetPages)?.split(",");
-    const count =
-      selected?.length ?? Math.min(/** @type {number} */ (config.maxPages), total ?? Infinity);
-    for (let i = 0; i < count; i++) {
-      const number = selected ? Number(selected[i]) : i + 1;
-      if (total !== null && number > total) break;
-      const page = cache.read(number);
-      if (page) reused.push(page);
-      else missing.push(number);
+  const cache = await openPageCache(
+    inputPath,
+    config,
+    request.operation === "parse" && config.outputFormat === "text",
+  );
+  try {
+    const total = cache?.totalPages ?? null;
+    /** @type {import("./parse-output.mjs").DocumentPage[]} */
+    const reused = [];
+    /** @type {number[]} */
+    const missing = [];
+    // A cached page count or a previous partial extraction can identify holes.
+    if (cache?.hasEntries) {
+      const selected = /** @type {string | undefined} */ (config.targetPages)?.split(",");
+      const count =
+        selected?.length ?? Math.min(/** @type {number} */ (config.maxPages), total ?? Infinity);
+      for (let i = 0; i < count; i++) {
+        const number = selected ? Number(selected[i]) : i + 1;
+        if (total !== null && number > total) break;
+        const page = cache.read(number);
+        if (page) reused.push(page);
+        else missing.push(number);
+      }
     }
-  }
 
-  const cached = cache !== undefined && missing.length === 0;
-  const fresh = cached
-    ? { pages: [], totalPages: total }
-    : await parseDocument(
-        request,
-        await loadLiteParse(),
-        reused.length || total !== null ? missing : undefined,
-        total,
-        reused.at(-1)?.pageNum ?? 0,
-      );
-  const combined =
-    reused.length && fresh.pages.length
-      ? reused.concat(fresh.pages)
-      : reused.length
-        ? reused
-        : fresh.pages;
-  if (fresh.pages.length) combined.sort((a, b) => a.pageNum - b.pageNum);
-  const { pages, legacy } = recoverDocumentPages(combined, cache?.legacy);
-  if (cache && !(await cache.unchanged())) {
-    // Never mix pages from two revisions or publish under the previous identity.
-    if (cached || reused.length || total !== null || cache.legacy)
-      throw new Error("The document changed while loading cached pages. Retry the request.");
-  } else if (cache && (!cached || (legacy && !cache.legacy))) {
-    cache.write(fresh.pages, fresh.totalPages, legacy);
+    const cached = !!cache?.hasEntries && missing.length === 0;
+    const fresh = cached
+      ? { pages: [], totalPages: total }
+      : await parseDocument(request, reused.length || total !== null ? missing : undefined);
+    const combined =
+      reused.length && fresh.pages.length
+        ? reused.concat(fresh.pages)
+        : reused.length
+          ? reused
+          : fresh.pages;
+    if (fresh.pages.length) combined.sort((a, b) => a.pageNum - b.pageNum);
+    const { pages, legacy } = recoverDocumentPages(combined, cache?.legacy);
+    if (cache && !(await cache.unchanged())) {
+      // Never mix pages from two revisions or publish under the previous identity.
+      if (cached || reused.length || total !== null || cache.legacy)
+        throw new Error("The document changed while loading cached pages. Retry the request.");
+    } else {
+      cache?.write(fresh.pages, fresh.totalPages, legacy);
+    }
+    return { pages, totalPages: fresh.totalPages, cached };
+  } finally {
+    cache?.close();
   }
-  return { pages, totalPages: fresh.totalPages, cached };
 }
 
 /** @param {Record<string, unknown>} request */

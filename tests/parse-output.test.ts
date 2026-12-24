@@ -195,6 +195,67 @@ test("byte accounting includes compact syntax and escaped UTF-8 bytes exactly", 
   await assert.rejects(streamToBuffer(source, "json", exactBytes - 1), /exceeds/);
 });
 
+test("JSON derives absent text by joining all pages, but preserves an explicit empty string", async () => {
+  const page = sampleResult().pages[0];
+  const pages = [page, { ...page, pageNum: 2, text: "" }, { ...page, pageNum: 3, text: "last" }];
+  const expectedPages = pages.map((value, index) => projectPage(value, index));
+  for (const [source, text] of [
+    [{ pages }, `${page.text}\n\n\n\nlast`],
+    [{ pages, text: "" }, ""],
+  ] as const) {
+    const { buffer } = await streamToBuffer(source, "json");
+    assert.equal(buffer.toString(), JSON.stringify({ pages: expectedPages, text }));
+  }
+  const empty = await streamToBuffer({ pages: [] }, "json");
+  assert.equal(empty.buffer.toString(), '{"pages":[],"text":""}');
+  for (const text of [null, undefined, 0]) {
+    await assert.rejects(
+      streamToBuffer({ pages, text }, "json"),
+      /Parse result text must be a string/,
+    );
+  }
+});
+
+test("JSON escapes long page and item strings exactly, including surrogate pairs at chunk boundaries", async () => {
+  const boundary = "a".repeat(16 * 1024 - 1);
+  const special = '\u0000\b\t\n\f\r"\\\u2028\u2029\ud800!\udfff';
+  const text = `${boundary}😀${special.repeat(2000)}\ud800`;
+  const page = {
+    pageNum: 1,
+    width: 10,
+    height: 20,
+    text,
+    textItems: [
+      {
+        text,
+        x: -0,
+        y: Number.MIN_VALUE,
+        width: 1.25,
+        height: 10,
+        fontName: `${boundary}😀${special}`,
+        fontSize: 12,
+        confidence: 0.9,
+      },
+    ],
+  };
+  const last = { ...page, pageNum: 2, text: "\udc00", textItems: [] };
+  const pages = [page, last];
+  const aggregate = `${text}\n\n${last.text}`;
+  const expected = Buffer.from(
+    JSON.stringify({
+      pages: pages.map((value, index) => projectPage(value, index)),
+      text: aggregate,
+    }),
+  );
+  for (const source of [{ pages }, { pages, text: aggregate }]) {
+    const { buffer, metadata } = await streamToBuffer(source, "json", expected.byteLength);
+    assert.deepEqual(buffer, expected);
+    assert.equal(metadata.bytes, expected.byteLength);
+    assert.equal(metadata.pageCount, 2);
+  }
+  await assert.rejects(streamToBuffer({ pages }, "json", expected.byteLength - 1), /exceeds/);
+});
+
 test("text output marks pages, keeps surrogate pairs intact across chunks, and obeys its budget", async () => {
   const text = `${"x".repeat(16 * 1024 - 1)}😀${"y".repeat(20_000)}\ud800`;
   const source = {
@@ -210,6 +271,21 @@ test("text output marks pages, keeps surrogate pairs intact across chunks, and o
   assert.equal(output.metadata.pageCount, 2);
   await assert.rejects(streamToBuffer(source, "text", expected.byteLength - 1), /exceeds/);
 });
+
+test(
+  "output rejects when a backpressured stream is destroyed before draining",
+  { timeout: 1000 },
+  async () => {
+    const sink = new Writable({
+      highWaterMark: 1,
+      write() {
+        this.destroy();
+      },
+    });
+    const result = { pages: [{ pageNum: 1, text: "x".repeat(32 * 1024) }] };
+    await assert.rejects(streamParseOutput(result, "text", sink), /stream closed/);
+  },
+);
 
 test("document page projection keeps rotation and word boxes and rejects malformed entries", () => {
   const [page] = projectDocumentPages([

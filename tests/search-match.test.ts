@@ -386,6 +386,38 @@ test("summary and all hit windows count every query on every page", () => {
   assert.deepEqual(continued, full.hits);
 });
 
+test("a single-query window preserves repaired text and geometry while counting later pages", () => {
+  const withSoftHyphen = page(
+    [item("\t\u2009cafe\u0301\u00AD  ", 10, 10, 60), item("\u200Bﬁle\t\ta𐐀 \t ", 10, 30, 60)],
+    2,
+  );
+  const split = page([item("CAFÉ", 10, 10, 24), item("-", 34, 10, 6), item("file", 10, 30, 30)], 3);
+  const trailing = page([item("cafefile", 10, 10, 48)], 4);
+  const result = search([trailing, split, lines("caféﬁle"), withSoftHyphen], ["cafefile"], {
+    window: { offset: 1, limit: 2 },
+  });
+  assert.deepEqual(result.queries, [{ total: 4, pages: [1, 2, 3, 4] }]);
+  assert.deepEqual(
+    result.hits.map(({ text, after }) => [text, after]),
+    [
+      ["cafe\u0301ﬁle", " a𐐀"],
+      ["CAFÉfile", ""],
+    ],
+  );
+  assert.deepEqual(result.hits[0].rects, [
+    { x: 10, y: 10, width: 50, height: 10 },
+    { x: 16.67, y: 30, width: 20, height: 10 },
+  ]);
+  assert.deepEqual(result.hits[1].rects, [
+    { x: 10, y: 10, width: 24, height: 10 },
+    { x: 10, y: 30, width: 30, height: 10 },
+  ]);
+  assert.deepEqual(
+    result.pages.map(({ pageNum }) => pageNum),
+    [2, 3],
+  );
+});
+
 test("round-robin windows cross partial rounds and exhausted groups", () => {
   const counts = [3, 1, 0, 2];
   assert.deepEqual(roundRobinWindow(counts, 0, 2), { skipped: [0, 0, 0, 0], order: [0, 1] });
@@ -442,6 +474,12 @@ test("hits carry bounded context and match text", () => {
 });
 
 test("boundedLevenshtein respects maxCost and computes distance", () => {
+  const middle = "подготовка".repeat(48);
+  assert.equal(boundedLevenshtein(`a${middle}bc`, middle, 3), 3);
+  assert.equal(boundedLevenshtein(middle, `a${middle}bc`, 3), 3);
+  assert.equal(boundedLevenshtein(`a${middle}bc`, `${middle}def`, 3), 4);
+  assert.equal(boundedLevenshtein("same", "some", 0), 1);
+  assert.equal(boundedLevenshtein("", "x", 1), 1);
   assert.equal(boundedLevenshtein("fodhelper", "fodhelper", 2), 0);
   assert.equal(boundedLevenshtein("fodhelper", "fodhelpr", 2), 1);
   assert.equal(boundedLevenshtein("fodhelper", "fodhxxypr", 2), 3);

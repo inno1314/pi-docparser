@@ -38,7 +38,7 @@ export async function loadLiteParse() {
     return await import("@llamaindex/liteparse");
   } catch (error) {
     let detail = error instanceof Error ? error.message : String(error);
-    // LiteParse 2.10.1 hides the N-API loader's original error when probing packages.
+    // LiteParse hides the N-API loader's original error when probing packages.
     if (process.platform === "win32" && (process.arch === "x64" || process.arch === "arm64")) {
       const binding = `@llamaindex/liteparse-win32-${process.arch}-msvc`;
       try {

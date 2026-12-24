@@ -1,34 +1,19 @@
 // @ts-check
 
-import { createHash, randomUUID } from "node:crypto";
-import {
-  lstatSync,
-  readFileSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  utimesSync,
-  writeFileSync,
-} from "node:fs";
+import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { projectDocumentPage } from "./parse-output.mjs";
 
-// Only the isolated worker imports this module. Read and publish one page at a
-// time so large selections cannot exhaust file descriptors or queue 1000 writes.
-const CACHE_FORMAT = 4;
 const CACHE_MAX_BYTES = 256 * 1024 * 1024;
 const ENTRY_MAX_BYTES = 64 * 1024 * 1024;
 const ENTRY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
-const PARTIAL_MAX_AGE_MS = 60 * 60 * 1000;
-// Also prune pre-v4 selection blobs and abandoned writes.
-const ENTRY_NAME = /^[0-9a-f]{64}(?:\.(?:\d{1,10}|count|cp1251))?\.json$/u;
-const PARTIAL_NAME = /^[0-9a-f]{64}\.[0-9a-f-]{36}\.partial$/u;
-
-const PACKAGE_VERSION = /** @type {{ version: string }} */ (
-  JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8"))
-).version;
+const DATABASE_NAME = "pages-v1.sqlite";
+// Page numbers are positive. Keep document facts under the same eviction policy.
+const PAGE_COUNT = 0;
+const CP1251 = -1;
+const manifest = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8"));
 
 function cacheDirectory() {
   const configured = process.env.PI_DOCPARSER_CACHE_DIR?.trim();
@@ -42,10 +27,9 @@ async function documentKey(inputPath, config) {
   const path = await realpath(inputPath);
   const stats = await stat(path, { bigint: true });
   // Neither the selection nor the output format changes the extracted page.
-  // Omit ctime: macOS updates it on metadata-only changes.
   const material = JSON.stringify({
-    format: CACHE_FORMAT,
-    version: PACKAGE_VERSION,
+    version: manifest.version,
+    parser: manifest.dependencies["@llamaindex/liteparse"],
     path,
     size: String(stats.size),
     dev: String(stats.dev),
@@ -53,14 +37,6 @@ async function documentKey(inputPath, config) {
     mtime: String(stats.mtimeNs),
     ocrEnabled: config.ocrEnabled,
     ocrEngine: config.ocrEngine ?? "auto",
-    // Older Vision results may repeat a line split into native word boxes.
-    visionMerge:
-      process.platform === "darwin" &&
-      config.ocrEnabled &&
-      !config.ocrServerUrl &&
-      config.ocrEngine !== "tesseract"
-        ? 2
-        : undefined,
     ocrLanguage: config.ocrLanguage ?? null,
     ocrServerUrl: config.ocrServerUrl ?? null,
     dpi: config.dpi,
@@ -70,50 +46,74 @@ async function documentKey(inputPath, config) {
   return createHash("sha256").update(material).digest("hex");
 }
 
-/** @param {string} path @param {number} limit @returns {unknown} */
-function readEntry(path, limit) {
-  try {
-    const info = lstatSync(path, { throwIfNoEntry: false });
-    if (!info?.isFile() || info.size > limit) return undefined;
-    const value = JSON.parse(readFileSync(path, "utf8"));
-    const now = new Date();
-    utimesSync(path, now, now);
-    return value;
-  } catch {
-    // Another worker may prune the entry between lookup and read.
-    return undefined;
-  }
-}
-
-/** @param {string} prefix @param {string | number} suffix @param {unknown} value */
-function publish(prefix, suffix, value) {
-  const partial = `${prefix}.${randomUUID()}.partial`;
-  try {
-    const payload = JSON.stringify(value);
-    if (Buffer.byteLength(payload) > ENTRY_MAX_BYTES) return;
-    writeFileSync(partial, payload, { flag: "wx", mode: 0o600 });
-    renameSync(partial, `${prefix}.${suffix}.json`);
-  } catch {
-    try {
-      rmSync(partial, { force: true });
-    } catch {
-      /* Pruned on a later write. */
+/**
+ * Bound JSON allocation before stringifying a page. A UTF-16 unit needs at
+ * most six JSON bytes. Fixed allowances cover keys, delimiters and numbers
+ * in the projected page, item and word shapes, not arbitrary parser metadata.
+ * @param {import("./parse-output.mjs").DocumentPage} page
+ */
+function fitsEntry(page) {
+  let budget = ENTRY_MAX_BYTES - 256 - page.text.length * 6;
+  if (page.textItems.length * 384 > budget) return false;
+  for (const item of page.textItems) {
+    budget -= 384 + 6 * (item.text.length + (item.fontName?.length ?? 0));
+    if (budget < 0) return false;
+    if (!item.words) continue;
+    budget -= item.words.length * 160;
+    if (budget < 0) return false;
+    for (const word of item.words) {
+      budget -= 6 * word.text.length;
+      if (budget < 0) return false;
     }
   }
+  return true;
 }
 
 /**
- * Physical page numbers are the index. Independent atomic files let concurrent
- * searches extend the same document without a read/modify/write race. The two
- * document facts are monotonic: never overwrite a known count with null or
- * forget confirmed legacy encoding because another selection lacks evidence.
+ * Keep recency in a small index: touching hundreds of pages must not rewrite
+ * their text, and pruning must not stat every cached file on every request.
+ * @param {import("node:sqlite").DatabaseSync} db
+ */
+function initialize(db) {
+  db.exec(`PRAGMA busy_timeout = 100;
+    PRAGMA trusted_schema = OFF;
+    PRAGMA synchronous = NORMAL;
+    PRAGMA auto_vacuum = FULL;
+    CREATE TABLE IF NOT EXISTS entries(
+      id INTEGER PRIMARY KEY, document TEXT NOT NULL, page INTEGER NOT NULL,
+      touched INTEGER NOT NULL, bytes INTEGER NOT NULL, UNIQUE(document,page)
+    );
+    CREATE INDEX IF NOT EXISTS oldest ON entries(touched,bytes);
+    CREATE TABLE IF NOT EXISTS payloads(
+      id INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+      data TEXT NOT NULL, items TEXT
+    );`);
+}
+
+/** @param {import("node:sqlite").DatabaseSync} db @param {number} now */
+function prune(db, now) {
+  db.prepare("DELETE FROM entries WHERE touched < ?").run(now - ENTRY_MAX_AGE_MS);
+  const total = Number(db.prepare("SELECT total(bytes) AS bytes FROM entries").get()?.bytes);
+  if (total <= CACHE_MAX_BYTES) return;
+  db.prepare(`DELETE FROM entries WHERE id IN (
+    SELECT id FROM (
+      SELECT id, sum(bytes) OVER (ORDER BY touched DESC, id DESC) AS running FROM entries
+    ) WHERE running > ?
+  )`).run(CACHE_MAX_BYTES);
+}
+
+/**
+ * Only the isolated Node worker opens the database. No lock is held while a
+ * parser, OCR engine or converter is running. A cache failure is a miss.
  * @param {string} inputPath
  * @param {Record<string, unknown>} config
+ * @param {boolean} [textOnly]
  */
-export async function openPageCache(inputPath, config) {
+export async function openPageCache(inputPath, config, textOnly = false) {
   if (config.password !== undefined) return undefined;
   const directory = cacheDirectory();
-  let key;
+  /** @type {import("node:sqlite").DatabaseSync | undefined} */
+  let db;
   try {
     await mkdir(directory, { recursive: true, mode: 0o700 });
     const info = await lstat(directory);
@@ -123,29 +123,62 @@ export async function openPageCache(inputPath, config) {
         (info.uid !== process.getuid() || (info.mode & 0o077) !== 0))
     )
       return undefined;
-    key = await documentKey(inputPath, config);
+    const file = join(directory, DATABASE_NAME);
+    const existing = await lstat(file).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+      return undefined;
+    });
+    if (existing && !existing.isFile()) return undefined;
+    const key = await documentKey(inputPath, config);
+    const { DatabaseSync } = await import("node:sqlite");
+    db = new DatabaseSync(file);
+    initialize(db);
+    return documentCache(db, key, inputPath, config, textOnly);
   } catch {
+    db?.close();
     return undefined;
   }
-  const prefix = join(directory, key);
-  const count = readEntry(`${prefix}.count.json`, 16);
-  const totalPages =
-    typeof count === "number" && Number.isInteger(count) && count > 0 && count <= 2 ** 32 - 1
-      ? count
-      : null;
-  const legacy = readEntry(`${prefix}.cp1251.json`, 4) === true;
+}
+
+/**
+ * @param {import("node:sqlite").DatabaseSync} db @param {string} key
+ * @param {string} inputPath @param {Record<string,unknown>} config @param {boolean} textOnly
+ */
+function documentCache(db, key, inputPath, config, textOnly) {
+  const hasEntries = !!db.prepare("SELECT 1 FROM entries WHERE document=? LIMIT 1").get(key);
+  // Plain text reads do not need to fetch, decode or reproject the word boxes.
+  const select =
+    db.prepare(`SELECT ${textOnly ? "data" : "data,items"} FROM entries JOIN payloads USING(id)
+    WHERE document=? AND page=? AND bytes<=?`);
+  /** @type {number[]} */
+  const touched = [];
+  /** @param {number} number */
+  function read(number) {
+    const row = select.get(key, number, ENTRY_MAX_BYTES);
+    if (!row || typeof row.data !== "string") return undefined;
+    touched.push(number);
+    if (number === PAGE_COUNT) return Number(row.data);
+    if (number === CP1251) return row.data === "true";
+    const value = JSON.parse(row.data);
+    value.textItems = textOnly ? [] : JSON.parse(/** @type {string} */ (row.items));
+    return value;
+  }
+  const count = hasEntries ? read(PAGE_COUNT) : undefined;
+  const totalPages = Number.isInteger(count) && count > 0 && count <= 2 ** 32 - 1 ? count : null;
+  const legacy = hasEntries && read(CP1251) === true;
   return {
     totalPages,
     legacy,
-    /** @param {number} pageNum */
-    read(pageNum) {
-      const raw = readEntry(`${prefix}.${pageNum}.json`, ENTRY_MAX_BYTES);
-      if (raw === undefined) return undefined;
+    hasEntries,
+    /** @param {number} number */
+    read(number) {
       try {
+        const raw = read(number);
+        if (raw === undefined) return undefined;
         const page = projectDocumentPage(raw);
-        if (page.pageNum === pageNum) return page;
+        if (page.pageNum === number) return page;
       } catch {
-        // Treat malformed page data as a miss, without losing its neighbors.
+        // Recompute only the damaged page, not its neighbors.
       }
       return undefined;
     },
@@ -154,42 +187,57 @@ export async function openPageCache(inputPath, config) {
     },
     /** @param {import("./parse-output.mjs").DocumentPage[]} pages @param {number | null} total @param {boolean} confirmed */
     write(pages, total, confirmed) {
-      for (const page of pages) publish(prefix, page.pageNum, page);
-      if (total !== null && total !== totalPages) publish(prefix, "count", total);
-      if (confirmed && !legacy) publish(prefix, "cp1251", true);
+      const insert =
+        pages.length > 0 || (total !== null && total !== totalPages) || (confirmed && !legacy);
+      if (!insert && !touched.length) return;
       try {
-        pruneCache(directory);
+        db.exec("BEGIN IMMEDIATE");
+        const now = Date.now();
+        if (touched.length) {
+          const touch = db.prepare("UPDATE entries SET touched=? WHERE document=? AND page=?");
+          for (const number of touched) touch.run(now, key, number);
+        }
+        if (insert) {
+          const entry = db.prepare(
+            "INSERT OR REPLACE INTO entries(document,page,touched,bytes) VALUES(?,?,?,?)",
+          );
+          const payload = db.prepare("INSERT INTO payloads(id,data,items) VALUES(?,?,?)");
+          let added = 0;
+          /** @param {number} number @param {string} data @param {string | null} [items] */
+          function store(number, data, items = null) {
+            const bytes = Buffer.byteLength(data) + (items ? Buffer.byteLength(items) : 0);
+            if (bytes > ENTRY_MAX_BYTES) return;
+            const { lastInsertRowid } = entry.run(key, number, now, bytes);
+            payload.run(lastInsertRowid, data, items);
+            added += bytes;
+            if (added >= ENTRY_MAX_BYTES) {
+              // Don't accumulate an entire oversized book before the final prune.
+              prune(db, now);
+              added = 0;
+            }
+          }
+          for (const page of pages) {
+            if (!fitsEntry(page)) continue;
+            const { pageNum, width, height, text, textItems } = page;
+            // Keep the native/OCR boundary even when a text-only reader skips
+            // all items. Tesseract text has no independently repairable prefix.
+            const nativeTextLength =
+              page.nativeTextLength ??
+              (textItems.some((item) => item.confidence !== undefined) ? 0 : undefined);
+            const data = JSON.stringify({ pageNum, width, height, text, nativeTextLength });
+            store(pageNum, data, JSON.stringify(textItems));
+          }
+          if (total !== null && total !== totalPages) store(PAGE_COUNT, String(total));
+          if (confirmed && !legacy) store(CP1251, "true");
+          prune(db, now);
+        }
+        db.exec("COMMIT");
       } catch {
-        /* A missing cache never fails a job. */
+        // Closing the connection rolls back an unfinished transaction.
       }
     },
+    close() {
+      db.close();
+    },
   };
-}
-
-/** One cleanup per job, not per page. @param {string} directory */
-function pruneCache(directory) {
-  const now = Date.now();
-  /** @type {Array<{path: string, size: number, mtimeMs: number}>} */
-  const entries = [];
-  let total = 0;
-  for (const name of readdirSync(directory)) {
-    const entry = ENTRY_NAME.test(name);
-    if (!entry && !PARTIAL_NAME.test(name)) continue;
-    const path = join(directory, name);
-    const stats = lstatSync(path, { throwIfNoEntry: false });
-    if (!stats?.isFile()) continue;
-    if (now - stats.mtimeMs > (entry ? ENTRY_MAX_AGE_MS : PARTIAL_MAX_AGE_MS)) {
-      rmSync(path, { force: true });
-    } else if (entry) {
-      total += stats.size;
-      entries.push({ path, size: stats.size, mtimeMs: stats.mtimeMs });
-    }
-  }
-  if (total <= CACHE_MAX_BYTES) return;
-  entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
-  for (const entry of entries) {
-    rmSync(entry.path, { force: true });
-    total -= entry.size;
-    if (total <= CACHE_MAX_BYTES) break;
-  }
 }

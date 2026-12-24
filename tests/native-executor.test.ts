@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import test from "node:test";
 
 import {
@@ -17,6 +17,7 @@ import {
 import type { LiteParseToolConfig, NativeParseJob } from "../extensions/docparser/types.ts";
 
 const workerUrl = new URL("./helpers/fake-native-worker.mjs", import.meta.url);
+const officeWorkerUrl = new URL("./helpers/office-process.mjs", import.meta.url);
 const config: LiteParseToolConfig = {
   outputFormat: "text",
   ocrEnabled: false,
@@ -72,6 +73,16 @@ function processExists(pid: number): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+async function stopOfficeFixture(path: string): Promise<void> {
+  const pid = Number(await readFile(path, "utf8").catch(() => ""));
+  if (!processExists(pid)) return;
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {
+    // The test fixture already exited.
   }
 }
 
@@ -254,6 +265,88 @@ test(
 
     const result = await executor.execute(job(directory, normal, "normal-after-crash"));
     assert.equal(result.pageCount, 1);
+  },
+);
+
+test(
+  "internal Office timeout waits for the worker and its stubborn descendant before cleanup",
+  { timeout: 8_000 },
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "native-executor-office-timeout-"));
+    const descendantPidPath = join(directory, "descendant.pid");
+    const workerPidPath = join(directory, "worker.pid");
+    const input = join(directory, "timeout.docx");
+    await writeFile(
+      input,
+      JSON.stringify({
+        command: process.execPath,
+        descendantPidPath,
+        workerPidPath,
+        timeoutMs: 1_500,
+      }),
+    );
+    const executor = createNativeExecutor({ workerUrl: officeWorkerUrl, timeoutMs: 6_000 });
+    t.after(async () => {
+      await executor.dispose();
+      await stopOfficeFixture(descendantPidPath);
+      await rm(directory, { recursive: true, force: true });
+    });
+
+    const password = basename(process.execPath);
+    const request = {
+      ...job(directory, input, "office-timeout"),
+      config: { ...config, password },
+    };
+    await assert.rejects(executor.execute(request), {
+      name: "NativeOperationError",
+      message: /^LibreOffice timed out after 1\.5 seconds: "[^"]*\[redacted\]"\.$/,
+    });
+    const [workerPid, descendantPid] = await Promise.all([
+      waitForPid(workerPidPath),
+      waitForPid(descendantPidPath),
+    ]);
+    assert.equal(processExists(workerPid), false);
+    assert.equal(processExists(descendantPid), false);
+    await assert.rejects(stat(request.stagingDir), { code: "ENOENT" });
+  },
+);
+
+test(
+  "an Office worker crash cannot leave behind an isolated converter process group",
+  { skip: process.platform === "win32", timeout: 8_000 },
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "native-executor-office-crash-"));
+    const descendantPidPath = join(directory, "descendant.pid");
+    const workerPidPath = join(directory, "worker.pid");
+    const input = join(directory, "crash.docx");
+    await writeFile(
+      input,
+      JSON.stringify({
+        command: process.execPath,
+        descendantPidPath,
+        workerPidPath,
+        timeoutMs: 15_000,
+        exitOnTerm: true,
+      }),
+    );
+    const executor = createNativeExecutor({ workerUrl: officeWorkerUrl, timeoutMs: 5_000 });
+    t.after(async () => {
+      await executor.dispose();
+      await stopOfficeFixture(descendantPidPath);
+      await rm(directory, { recursive: true, force: true });
+    });
+
+    const failed = assert.rejects(
+      executor.execute(job(directory, input, "office-crash")),
+      NativeCrashError,
+    );
+    const [workerPid, descendantPid] = await Promise.all([
+      waitForPid(workerPidPath),
+      waitForPid(descendantPidPath),
+    ]);
+    process.kill(workerPid, "SIGKILL");
+    await failed;
+    assert.equal(processExists(descendantPid), false);
   },
 );
 

@@ -15,6 +15,7 @@ bun run bench --compare benchmarks/.local/v5
 ```sh
 test ! -e benchmarks/.local/v5 && mkdir -p benchmarks/.local/v5 && \
   git archive cc367e9 | tar -xf - -C benchmarks/.local/v5
+npm install --prefix benchmarks/.local/v5 --omit=dev --ignore-scripts --legacy-peer-deps --package-lock=false
 ```
 
 Office cases need LibreOffice. Scan and mixed cases use Apple Vision on macOS 14+ and Tesseract elsewhere. For Tesseract, set `TESSDATA_PREFIX` to a directory containing `eng.traineddata` and `rus.traineddata`. OCR is disabled for native-text cases. Keep the engine, machine, fonts and LibreOffice version fixed for comparisons.
@@ -23,12 +24,13 @@ Each run prints tables and writes a timestamped JSON file to `benchmarks/results
 
 ## Comparing with the original plugin
 
-[Upstream 4.0.0](https://github.com/maxedapps/pi-docparser/tree/931a0995067062c91bd81798ef226d120c31bd84) is the parent of the fork's first change. It uses the same Pi and LiteParse versions. Keep the unmodified copy below the project root so both candidates resolve the same installed dependencies. The paths used for local runs are ignored by Git.
+[Upstream 4.0.0](https://github.com/maxedapps/pi-docparser/tree/931a0995067062c91bd81798ef226d120c31bd84) is the parent of the fork's first change. It uses the same Pi version but pins LiteParse 2.10.1. The paths used for local runs are ignored by Git.
 
 ```sh
 # Once per fresh checkout:
 test ! -e benchmarks/.local/upstream-base && mkdir -p benchmarks/.local/upstream-base && \
   git archive 931a0995067062c91bd81798ef226d120c31bd84 | tar -xf - -C benchmarks/.local/upstream-base
+npm install --prefix benchmarks/.local/upstream-base --omit=dev --ignore-scripts --legacy-peer-deps --package-lock=false
 mkdir -p benchmarks/.local/tessdata
 for lang in eng rus; do
   curl -fsSL "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/$lang.traineddata" \
@@ -43,6 +45,16 @@ When 4.0.0 is selected, `comparison: "literal-phrases"` restricts **both** candi
 The register timing in this mode uses just `Inspection` with OCR off, expecting pages 7, 101 and 120. The second call (`warm` in the raw samples) is a repeat, **not** a page-cache hit in 4.0.0. Do not compare these times with the two-query workload below. The separate workflow shows the effect of the default 100-page budget on a term found only on page 120, followed by an explicit full search and a cross-line phrase probe. No summary or offset costs are invented for the original version.
 
 ## Recorded comparisons
+
+[Before and after the performance changes](./baselines/macos-arm64-42ba8df-vs-optimized.json) compares commit `42ba8df` (LiteParse 2.10.1) with the optimized worker (LiteParse 2.12.0). Both identify as DocParser 6.0.0. Use the `sourceSha256` and `liteparse` fields to distinguish them. The run alternated candidates for seven pairs on Apple M4 with Node 26.7.0. The quality set yielded identical scores per page and query. The 120-page register measures end-to-end calls with OCR off, including worker startup. It does not measure OCR speed.
+
+```sh
+# Reproduce with the old parser installed only inside the baseline.
+test ! -e benchmarks/.local/base42 && mkdir -p benchmarks/.local/base42 && \
+  git archive 42ba8df package.json extensions bin native assets skills | tar -xf - -C benchmarks/.local/base42
+npm install --prefix benchmarks/.local/base42 --omit=dev --ignore-scripts --legacy-peer-deps --package-lock=false
+bun run bench --compare benchmarks/.local/base42 --runs 7
+```
 
 [Original 4.0.0 versus 6.0.0 on Apple M4](./baselines/macos-arm64-4.0.0-vs-6.0.0.json) used 44 shared phrase queries on all 11 quality documents. It excludes 38 pattern or fuzzy queries. Both candidates found the page-120 identifier with `maxPages: 120`. Only the fork warned about the 20 unsearched pages at the default limit. The multiline probe matched only in 6.0. The register timings use OCR off, so they do not measure the OCR slowdown reported in [upstream PR #5](https://github.com/maxedapps/pi-docparser/pull/5).
 
@@ -63,7 +75,11 @@ For the comparison, each version used its smallest supported counts response and
 
 The production tools and CI do not depend on these reports. A tool failure or broken measurement invariant fails the run. A low score is reported, not silently filtered or treated as a build failure.
 
-`sectionCached` records whether `document_parse` reused pages 30 through 60 after a search of the first 100 pages in `register.pdf`. The runner checks all 31 page markers in order. This probe runs outside the timed trials. Older reports lack this field.
+`sectionCached` records whether `document_parse` reused pages 30 through 60 after a search of the first 100 pages in `register.pdf`. This probe runs outside the timed trials.
+
+Schema 3 also reports the resolved LiteParse version, not just the plugin version. In all-mode comparisons each timed search pair is followed by a fuzzy summary with a deliberate typo (one excerpt on 5.1), text extraction of pages 30 through 60 and full JSON extraction. The timer stops before checking the saved file. The runner validates the matching pages, all 31 text markers and the 120-page JSON. Check the cache flags before comparing extractions. Peak RSS still refers to the first two searches only. Older reports lack the follow-up timings.
+
+To compare against a checkout with a different pinned version of LiteParse, install that version inside the baseline checkout. Otherwise a copy beneath this repository can resolve the current parser from the parent directory.
 
 ## Maintaining the library
 

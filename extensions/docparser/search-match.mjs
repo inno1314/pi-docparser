@@ -21,7 +21,8 @@
  * @typedef {{ pattern?: RegExp, literal?: string }} FuzzyToken
  * @typedef {{ regex: RegExp, folded: boolean, fuzzyTokens?: FuzzyToken[] }} CompiledQuery
  * @typedef {{ start: number, end: number, fuzzy: boolean }} DisplayRange
- * @typedef {{ text: string, starts: Int32Array, ends: Int32Array }} FoldedStream
+ * @typedef {{ text: string, starts?: Int32Array, ends?: Int32Array }} FoldedStream
+ * @typedef {{ start: number, end: number, item: number, offset: number }} ItemSpan
  */
 
 export const SEARCH_MATCH_MODES = /** @type {const} */ (["glob", "substring", "exact", "regex"]);
@@ -39,6 +40,9 @@ const LETTER = /^\p{L}/u;
 const LOWERCASE_LETTER = /^\p{Ll}/u;
 const WHITESPACE = /\s/u;
 const IGNORABLE = /[\p{Cc}\p{Cf}]/u;
+// The reconstructed display preserves single interior spaces.
+const NEEDS_REPAIR = /[\p{Cc}\p{Cf}]|[^\S ]|^ | $| {2}/u;
+const FOLD_EXCEPTIONS = /[^\n -~А-Яа-яЁё]+/gu;
 const COMBINING_MARK = /\p{M}/u;
 const LINE_BREAK_HYPHENS = new Set(["-", "\u2010", "\u2011"]);
 const DASHES = /[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/u;
@@ -46,6 +50,7 @@ const DOUBLE_QUOTES = /[\u00AB\u00BB\u201C-\u201F\u2033\u301D\u301E\uFF02]/u;
 const SINGLE_QUOTES = /[\u2018-\u201B\u2032]/u;
 const REGEX_SYNTAX = /[\\^$.*+?()[\]{}|/]/gu;
 const FOLD_CACHE_MAX = 4096;
+const FUZZY_CACHE_MAX = 4096;
 
 /** @type {[Map<string, string>, Map<string, string>]} */
 const foldCaches = [new Map(), new Map()];
@@ -84,6 +89,24 @@ function composesShortI(folded, char) {
 /** @param {string} folded */
 function withShortI(folded) {
   return folded.slice(0, -1) + (folded.endsWith("и") ? "й" : "Й");
+}
+
+/** @param {string} text @param {boolean} caseSensitive */
+function foldPlain(text, caseSensitive) {
+  // Printable ASCII and these Cyrillic letters always map one-to-one.
+  const cased = caseSensitive ? text.replace(/Ё/gu, "Е") : text.toLowerCase();
+  return cased.replace(/ё/gu, "е");
+}
+
+/** @param {number} length */
+function identityMapping(length) {
+  const starts = [];
+  const ends = [];
+  for (let unit = 0; unit < length; unit++) {
+    starts.push(unit);
+    ends.push(unit + 1);
+  }
+  return { starts, ends };
 }
 
 /** Folds a query the same way page text is folded. @param {string} text @param {boolean} caseSensitive */
@@ -150,23 +173,27 @@ function globTokenPattern(token) {
 export function boundedLevenshtein(a, b, maxCost) {
   if (Math.abs(a.length - b.length) > maxCost) return maxCost + 1;
   if (a === b) return 0;
-  let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
-  for (let i = 1; i <= a.length; i += 1) {
-    const current = [i];
-    let rowMinimum = i;
-    for (let j = 1; j <= b.length; j += 1) {
-      const cost = Math.min(
-        current[j - 1] + 1,
-        previous[j] + 1,
-        previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1),
-      );
-      current[j] = cost;
-      if (cost < rowMinimum) rowMinimum = cost;
+  // A path outside the diagonal band already needs more edits than allowed.
+  // Keep the previous diagonal in a scalar so the band fits in one row.
+  const over = maxCost + 1;
+  /** @type {number[]} */
+  const row = [];
+  for (let j = 0; j <= Math.min(b.length, maxCost); j++) row.push(j);
+  for (let i = 1; i <= a.length; i++) {
+    const first = Math.max(1, i - maxCost);
+    const last = Math.min(b.length, i + maxCost);
+    let diagonal = row[first - 1];
+    let rowMinimum = first === 1 ? i : over;
+    row[first - 1] = rowMinimum;
+    for (let j = first; j <= last; j++) {
+      const above = j === i + maxCost ? over : row[j];
+      row[j] = Math.min(row[j - 1] + 1, above + 1, diagonal + Number(a[i - 1] !== b[j - 1]));
+      diagonal = above;
+      if (row[j] < rowMinimum) rowMinimum = row[j];
     }
-    if (rowMinimum > maxCost) return maxCost + 1;
-    previous = current;
+    if (rowMinimum > maxCost) return over;
   }
-  return previous[b.length];
+  return Math.min(row[b.length], over);
 }
 
 /** Letter-only words of four or more letters may differ by a length-scaled edit budget. @param {string} candidate @param {string} query */
@@ -257,14 +284,6 @@ function itemSeparator(previous, item) {
   const gap = item.x - (previous.x + previous.width);
   if (gap < -Math.max(minimumHeight, 1)) return 2;
   return gap <= minimumHeight * GLUE_GAP_RATIO ? 0 : 1;
-}
-
-/** @param {string} text */
-function firstVisibleChar(text) {
-  for (const char of text) {
-    if (!WHITESPACE.test(char) && !IGNORABLE.test(char)) return char;
-  }
-  return undefined;
 }
 
 /** @param {number | undefined} rotation */
@@ -363,8 +382,30 @@ function itemRangeBox(item, from, to) {
   };
 }
 
-/** @param {string} text @param {FuzzyToken[]} tokens */
-function* fuzzyTokenRanges(text, tokens) {
+function cacheFuzzyWordMatches() {
+  /** @type {Map<string, Map<string, boolean>>} */
+  const literals = new Map();
+  let entries = 0;
+  /** @type {typeof isFuzzyWordMatch} */
+  return (candidate, query) => {
+    if (candidate.length < 4 || query.length < 4 || Math.abs(candidate.length - query.length) > 3) {
+      return false;
+    }
+    let cached = literals.get(query);
+    const result = cached?.get(candidate);
+    if (result !== undefined) return result;
+    const matched = isFuzzyWordMatch(candidate, query);
+    if (entries < FUZZY_CACHE_MAX) {
+      if (!cached) literals.set(query, (cached = new Map()));
+      cached.set(candidate, matched);
+      entries++;
+    }
+    return matched;
+  };
+}
+
+/** @param {string} text @param {FuzzyToken[]} tokens @param {typeof isFuzzyWordMatch} wordMatches */
+function* fuzzyTokenRanges(text, tokens, wordMatches) {
   // Retain only the words in the current candidate phrase.
   const length = tokens.length;
   /** @type {RegExpMatchArray[]} */
@@ -384,7 +425,7 @@ function* fuzzyTokenRanges(text, tokens) {
         if (!token.pattern.test(value)) matched = false;
       } else if (value !== token.literal) {
         exact = false;
-        if (!isFuzzyWordMatch(value, /** @type {string} */ (token.literal))) matched = false;
+        if (!wordMatches(value, /** @type {string} */ (token.literal))) matched = false;
       }
       if (!matched) break;
     }
@@ -469,88 +510,97 @@ export class PageText {
     this.page = page;
     this.exact = exact;
     /** @type {string[]} */
-    const units = [];
-    /** @type {number[]} */
-    const items = [];
-    /** @type {number[]} */
-    const offsets = [];
-    /** @param {string} text @param {number} item @param {number} from */
-    const append = (text, item, from) => {
-      units.push(text);
-      if (mapItems) {
-        for (let unit = 0; unit < text.length; unit += 1) {
-          items.push(item);
-          offsets.push(from + unit);
-        }
-      }
+    const chunks = [];
+    /** @type {ItemSpan[]} */
+    const spans = [];
+    let length = 0;
+    /** @param {string} text @param {number} [item] @param {number} [offset] */
+    const append = (text, item, offset = 0) => {
+      const end = length + text.length;
+      chunks.push(text);
+      if (mapItems && item !== undefined) spans.push({ start: length, end, item, offset });
+      length = end;
     };
     let pending = 0;
     let softHyphen = false;
     /** @type {SearchItem | undefined} */
     let previous;
+    const visible = /[^\s\p{Cc}\p{Cf}]+/gu;
 
-    readingOrder(page.textItems).forEach((index) => {
+    for (const index of readingOrder(page.textItems)) {
       const item = page.textItems[index];
+      const text = item.text;
+      if (!text) continue;
       if (exact) {
-        if (!item.text) return;
-        if (
-          previous &&
-          !WHITESPACE.test(previous.text.at(-1) ?? "") &&
-          !WHITESPACE.test(item.text[0])
-        ) {
+        if (previous && !WHITESPACE.test(previous.text.at(-1) ?? "") && !WHITESPACE.test(text[0])) {
           const separator = itemSeparator(previous, item);
-          if (separator) append(separator === 2 ? "\n" : " ", -1, -1);
+          if (separator) append(separator === 2 ? "\n" : " ");
         }
-        append(item.text, index, 0);
+        append(text, index);
         previous = item;
-        return;
+        continue;
       }
-      const first = firstVisibleChar(item.text);
-      if (first === undefined) return;
+
+      visible.lastIndex = 0;
+      const repair = NEEDS_REPAIR.test(text);
+      let run = repair ? visible.exec(text) : null;
+      if (repair && !run) continue;
       if (previous) {
         let separator = itemSeparator(previous, item);
-        if (separator === 2 && LETTER.test(first)) {
-          const last = units.at(-1) ?? "";
-          if (softHyphen) {
-            separator = 0;
-            pending = 0;
-          } else if (LINE_BREAK_HYPHENS.has(last) && LETTER.test(units.at(-2) ?? "")) {
-            // A lowercase continuation is a split word; an uppercase one is a compound.
-            if (LOWERCASE_LETTER.test(first)) {
-              units.pop();
-              items.pop();
-              offsets.pop();
+        if (separator === 2) {
+          const last = /** @type {string} */ (chunks.at(-1));
+          const hyphenated =
+            LINE_BREAK_HYPHENS.has(last.at(-1) ?? "") &&
+            LETTER.test(last.at(-2) ?? chunks.at(-2)?.at(-1) ?? "");
+          if (softHyphen || hyphenated) {
+            const first = String.fromCodePoint(
+              /** @type {number} */ (text.codePointAt(run?.index ?? 0)),
+            );
+            if (LETTER.test(first)) {
+              // A lowercase continuation is a split word; an uppercase one is a compound.
+              if (!softHyphen && LOWERCASE_LETTER.test(first)) {
+                if (last.length === 1) chunks.pop();
+                else chunks[chunks.length - 1] = last.slice(0, -1);
+                length--;
+                const span = spans.at(-1);
+                if (span?.start === length) spans.pop();
+                else if (span) span.end = length;
+              }
+              separator = 0;
+              pending = 0;
             }
-            separator = 0;
-            pending = 0;
           }
         }
         if (separator > pending) pending = separator;
       }
       softHyphen = false;
-      let offset = 0;
-      for (const char of item.text) {
-        const at = offset;
-        offset += char.length;
-        if (WHITESPACE.test(char)) {
-          if (pending < 1) pending = 1;
-          continue;
-        }
-        if (IGNORABLE.test(char)) {
-          if (char === "\u00AD") softHyphen = true;
-          continue;
-        }
-        if (pending && units.length > 0) append(pending === 2 ? "\n" : " ", -1, -1);
+      if (!repair) {
+        if (pending && length > 0) append(pending === 2 ? "\n" : " ");
+        append(text, index);
         pending = 0;
-        softHyphen = false;
-        for (let unit = 0; unit < char.length; unit += 1) append(char[unit], index, at + unit);
+      } else {
+        let cursor = 0;
+        while (run) {
+          if (run.index > cursor && pending < 1 && WHITESPACE.test(text.slice(cursor, run.index))) {
+            pending = 1;
+          }
+          if (pending && length > 0) append(pending === 2 ? "\n" : " ");
+          append(run[0], index, run.index);
+          pending = 0;
+          cursor = visible.lastIndex;
+          run = visible.exec(text);
+        }
+        if (cursor < text.length) {
+          const tail = text.slice(cursor);
+          if (WHITESPACE.test(tail)) pending = 1;
+          softHyphen = tail.includes("\u00AD");
+        }
       }
       previous = item;
-    });
+    }
 
-    this.display = units.join("");
-    this.items = Int32Array.from(items);
-    this.offsets = Int32Array.from(offsets);
+    this.display = chunks.join("");
+    this.spans = spans;
     /** @type {[FoldedStream | undefined, FoldedStream | undefined]} */
     this.foldedStreams = [undefined, undefined];
   }
@@ -561,39 +611,64 @@ export class PageText {
     const existing = this.foldedStreams[slot];
     if (existing) return existing;
     const display = this.display;
+    const runs = display.matchAll(FOLD_EXCEPTIONS);
+    let next = runs.next();
+    if (next.done) return (this.foldedStreams[slot] = { text: foldPlain(display, caseSensitive) });
+
     let text = "";
-    /** @type {number[]} */
-    const starts = [];
-    /** @type {number[]} */
-    const ends = [];
-    for (let index = 0; index < display.length; ) {
-      const char = String.fromCodePoint(/** @type {number} */ (display.codePointAt(index)));
-      const end = index + char.length;
-      if (composesShortI(text, char)) {
-        text = withShortI(text);
-        ends[ends.length - 1] = end;
-      } else {
-        const folded = char === " " || char === "\n" ? char : foldChar(char, caseSensitive);
-        for (let unit = 0; unit < folded.length; unit += 1) {
-          starts.push(index);
-          ends.push(end);
+    let index = 0;
+    /** @type {{ starts: number[], ends: number[] } | undefined} */
+    let mapping;
+    /** @param {number} end */
+    const appendPlain = (end) => {
+      if (index === end) return;
+      text += foldPlain(display.slice(index, end), caseSensitive);
+      if (mapping) {
+        for (let unit = index; unit < end; unit++) {
+          mapping.starts.push(unit);
+          mapping.ends.push(unit + 1);
         }
-        text += folded;
       }
       index = end;
+    };
+    for (; !next.done; next = runs.next()) {
+      const run = next.value;
+      appendPlain(/** @type {number} */ (run.index));
+      for (const char of run[0]) {
+        const end = index + char.length;
+        if (composesShortI(text, char)) {
+          text = withShortI(text);
+          const { ends } = (mapping ??= identityMapping(index));
+          ends[ends.length - 1] = end;
+        } else {
+          const folded = foldChar(char, caseSensitive);
+          // Astral characters map both UTF-16 units to one source span.
+          if (char.length !== 1 || folded.length !== 1) mapping ??= identityMapping(index);
+          if (mapping) {
+            for (let unit = 0; unit < folded.length; unit++) {
+              mapping.starts.push(index);
+              mapping.ends.push(end);
+            }
+          }
+          text += folded;
+        }
+        index = end;
+      }
     }
-    const stream = { text, starts: Int32Array.from(starts), ends: Int32Array.from(ends) };
-    this.foldedStreams[slot] = stream;
-    return stream;
+    appendPlain(display.length);
+    return (this.foldedStreams[slot] = mapping
+      ? { text, starts: Int32Array.from(mapping.starts), ends: Int32Array.from(mapping.ends) }
+      : { text });
   }
 
   /**
    * Yields ranges in stream order without retaining earlier matches.
    * @param {CompiledQuery} query
    * @param {boolean} caseSensitive
+   * @param {typeof isFuzzyWordMatch} [wordMatches]
    * @returns {Generator<DisplayRange, void>}
    */
-  *find(query, caseSensitive) {
+  *find(query, caseSensitive, wordMatches = isFuzzyWordMatch) {
     const stream = query.folded ? this.folded(caseSensitive) : undefined;
     const text = stream ? stream.text : this.display;
     const exact = this.patternRanges(text, query.regex, stream);
@@ -604,7 +679,7 @@ export class PageText {
 
     let next = exact.next();
     let acceptedEnd = 0;
-    for (const range of fuzzyTokenRanges(text, query.fuzzyTokens)) {
+    for (const range of fuzzyTokenRanges(text, query.fuzzyTokens, wordMatches)) {
       const display = this.toDisplay(stream, range.start, range.end);
       if (!display || display.start < acceptedEnd) continue;
       while (!next.done && next.value.end <= display.start) {
@@ -637,7 +712,11 @@ export class PageText {
       if (!range) continue;
       // One source character can produce several folded characters (ﬀ → ff).
       // Resume at the next source span, not partway through that expansion.
-      if (stream) while (stream.starts[cursor.lastIndex] < range.end) cursor.lastIndex++;
+      if (stream?.starts) {
+        while (stream.starts[cursor.lastIndex] < range.end) cursor.lastIndex++;
+      } else if (stream && range.end > cursor.lastIndex) {
+        cursor.lastIndex = range.end;
+      }
       yield { ...range, fuzzy: false };
     }
   }
@@ -650,8 +729,8 @@ export class PageText {
    */
   toDisplay(stream, start, end) {
     const display = this.display;
-    let from = stream ? stream.starts[start] : start;
-    let to = stream ? stream.ends[end - 1] : end;
+    let from = stream?.starts ? stream.starts[start] : start;
+    let to = stream?.ends ? stream.ends[end - 1] : end;
     while (to < display.length && COMBINING_MARK.test(display[to])) to += 1;
     while (from < to && WHITESPACE.test(display[from])) from += 1;
     while (to > from && WHITESPACE.test(display[to - 1])) to -= 1;
@@ -664,15 +743,13 @@ export class PageText {
    * @param {number} query
    */
   hit(range, query) {
-    /** @type {Map<number, {from: number, to: number}>} */
-    const spans = new Map();
-    for (let index = range.start; index < range.end; index += 1) {
-      const item = this.items[index];
-      if (item < 0) continue;
-      const offset = this.offsets[index];
-      const span = spans.get(item);
-      if (span) span.to = offset + 1;
-      else spans.set(item, { from: offset, to: offset + 1 });
+    const items = this.spans;
+    let start = 0;
+    let end = items.length;
+    while (start < end) {
+      const middle = start + ((end - start) >> 1);
+      if (items[middle].end <= range.start) start = middle + 1;
+      else end = middle;
     }
 
     /** @type {SearchRect[]} */
@@ -680,9 +757,20 @@ export class PageText {
     let approximate = false;
     /** @type {number | undefined} */
     let confidence;
-    for (const [index, span] of spans) {
+    while (start < items.length && items[start].start < range.end) {
+      let span = items[start++];
+      const index = span.item;
+      const from = span.offset + Math.max(0, range.start - span.start);
+      while (
+        start < items.length &&
+        items[start].item === index &&
+        items[start].start < range.end
+      ) {
+        span = items[start++];
+      }
+      const to = span.offset + Math.min(range.end, span.end) - span.start;
       const item = this.page.textItems[index];
-      const box = itemRangeBox(item, span.from, span.to);
+      const box = itemRangeBox(item, from, to);
       approximate ||= box.approximate;
       if (item.confidence !== undefined)
         confidence = Math.min(confidence ?? item.confidence, item.confidence);
@@ -806,40 +894,74 @@ export function searchPages(pages, queries, options) {
   const { window, caseSensitive } = options;
   const exact = options.match === "exact";
   const compiled = queries.map((query) => compileSearchQuery(query, options));
+  const wordMatches = options.fuzzy ? cacheFuzzyWordMatches() : undefined;
   const summaries = queries.map(() => ({ total: 0, pages: /** @type {number[]} */ ([]) }));
+  // A single query is already in window order as its matches are counted.
+  const direct =
+    queries.length === 1 &&
+    window &&
+    Number.isInteger(window.offset) &&
+    window.offset >= 0 &&
+    Number.isInteger(window.limit) &&
+    window.limit > 0
+      ? window
+      : undefined;
   /** @type {Array<Array<{pageIndex: number, count: number}>> | undefined} */
-  const matchesByPage = window?.limit ? queries.map(() => []) : undefined;
+  const matchesByPage = window?.limit && !direct ? queries.map(() => []) : undefined;
   /** @type {number[]} */
   const emptyPages = [];
   /** @type {number[]} */
   const ocrPages = [];
+  /** @type {import("./types.ts").NativeSearchHit[]} */
+  const hits = [];
+  /** @type {Array<{pageNum: number, width: number, height: number}>} */
+  const pageSizes = [];
+  /** @type {SearchPage | undefined} */
+  let lastHitPage;
+  /** @param {SearchPage} page */
+  const recordHitPage = (page) => {
+    if (page === lastHitPage) return;
+    pageSizes.push({ pageNum: page.pageNum, width: round(page.width), height: round(page.height) });
+    lastHitPage = page;
+  };
+  const reuse = !!matchesByPage && pages.length === 1;
+  /** @type {PageText | undefined} */
+  let onlyPage;
 
   if (pages.some((page, index) => index > 0 && page.pageNum < pages[index - 1].pageNum)) {
     pages = pages.slice().sort((a, b) => a.pageNum - b.pageNum);
   }
   pages.forEach((page, pageIndex) => {
     if (page.textItems.some((item) => item.confidence !== undefined)) ocrPages.push(page.pageNum);
-    const text = new PageText(page, exact, false);
+    const capture = direct && hits.length < direct.limit ? direct : undefined;
+    const text = new PageText(page, exact, !!capture || reuse);
+    if (reuse) onlyPage = text;
     if (exact ? !/\S/u.test(text.display) : !text.display) {
       emptyPages.push(page.pageNum);
       return;
     }
     compiled.forEach((query, queryIndex) => {
       let count = 0;
-      const ranges = text.find(query, caseSensitive);
-      while (!ranges.next().done) count += 1;
-      if (count === 0) return;
       const summary = summaries[queryIndex];
+      const ranges = text.find(query, caseSensitive, wordMatches);
+      if (capture) {
+        for (const range of ranges) {
+          if (summary.total + count >= capture.offset && hits.length < capture.limit) {
+            hits.push(text.hit(range, queryIndex));
+            recordHitPage(page);
+          }
+          count += 1;
+        }
+      } else {
+        while (!ranges.next().done) count += 1;
+      }
+      if (count === 0) return;
       summary.total += count;
       summary.pages.push(page.pageNum);
       matchesByPage?.[queryIndex].push({ pageIndex, count });
     });
   });
 
-  /** @type {import("./types.ts").NativeSearchHit[]} */
-  const hits = [];
-  /** @type {Array<{pageNum: number, width: number, height: number}>} */
-  const pageSizes = [];
   if (window && matchesByPage) {
     const { skipped, order } = roundRobinWindow(
       summaries.map((summary) => summary.total),
@@ -869,20 +991,14 @@ export function searchPages(pages, queries, options) {
     // Visit each selected page once, but place hits in their round-robin slots.
     selected.sort((a, b) => a.pageIndex - b.pageIndex);
     /** @type {PageText | undefined} */
-    let current;
+    let current = onlyPage;
     for (const { pageIndex, query, skip, first, take } of selected) {
       const page = pages[pageIndex];
-      if (current?.page !== page) {
-        current = new PageText(page, exact);
-        pageSizes.push({
-          pageNum: page.pageNum,
-          width: round(page.width),
-          height: round(page.height),
-        });
-      }
+      if (current?.page !== page) current = new PageText(page, exact);
+      recordHitPage(page);
       let remaining = skip;
       let slot = first;
-      for (const range of current.find(compiled[query], caseSensitive)) {
+      for (const range of current.find(compiled[query], caseSensitive, wordMatches)) {
         if (remaining > 0) {
           remaining -= 1;
           continue;

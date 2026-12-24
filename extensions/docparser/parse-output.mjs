@@ -297,78 +297,144 @@ function* plainChunks(text) {
   }
 }
 
-/** Emits the exact JSON.stringify string representation without materializing it. @param {string} value */
-function* jsonStringChunks(value) {
-  let output = '"';
-  const flush = function* () {
-    if (output.length >= CHUNK_CODE_UNITS) {
-      yield output;
-      output = "";
-    }
-  };
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    if (code === 0x22) output += '\\"';
-    else if (code === 0x5c) output += "\\\\";
-    else if (code === 0x08) output += "\\b";
-    else if (code === 0x09) output += "\\t";
-    else if (code === 0x0a) output += "\\n";
-    else if (code === 0x0c) output += "\\f";
-    else if (code === 0x0d) output += "\\r";
-    else if (code < 0x20) output += `\\u${code.toString(16).padStart(4, "0")}`;
-    else if (code >= 0xd800 && code <= 0xdbff) {
-      const next = value.charCodeAt(index + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        output += value[index] + value[index + 1];
-        index += 1;
-      } else output += `\\u${code.toString(16).padStart(4, "0")}`;
-    } else if (code >= 0xdc00 && code <= 0xdfff)
-      output += `\\u${code.toString(16).padStart(4, "0")}`;
-    else output += value[index];
-    yield* flush();
+/** @param {string} value @param {boolean} [quoted] */
+function* jsonStringChunks(value, quoted = true) {
+  if (value.length <= CHUNK_CODE_UNITS) {
+    const encoded = JSON.stringify(value);
+    yield quoted ? encoded : encoded.slice(1, -1);
+    return;
   }
-  output += '"';
-  if (output) yield output;
+  // Serialize bounded, surrogate-safe slices. The surrounding quotes belong
+  // to the entire string, not to its individual slices.
+  if (quoted) yield '"';
+  for (const chunk of plainChunks(value)) yield JSON.stringify(chunk).slice(1, -1);
+  if (quoted) yield '"';
 }
 
-class BoundedWriter {
-  /** @param {import("node:stream").Writable} stream @param {number} maximum */
-  constructor(stream, maximum) {
-    this.stream = stream;
-    this.maximum = maximum;
-    this.bytes = 0;
-  }
+/** @param {import("node:stream").Writable} stream */
+function waitForDrain(stream) {
+  return new Promise((resolve, reject) => {
+    const onDrain = () => {
+      cleanup();
+      resolve(undefined);
+    };
+    const onError = (/** @type {unknown} */ error) => {
+      cleanup();
+      reject(error);
+    };
+    const onClose = () => onError(new Error("Parse output stream closed."));
+    const cleanup = () => {
+      stream.off("drain", onDrain);
+      stream.off("error", onError);
+      stream.off("close", onClose);
+    };
+    stream.once("drain", onDrain);
+    stream.once("error", onError);
+    stream.once("close", onClose);
+  });
+}
 
-  /** @param {string} chunk */
-  async write(chunk) {
-    const bytes = Buffer.byteLength(chunk, "utf8");
-    if (this.bytes + bytes > this.maximum)
-      throw new Error(`Parsed artifact exceeds the ${this.maximum}-byte limit.`);
-    this.bytes += bytes;
-    if (!this.stream.write(chunk, "utf8")) {
-      await new Promise((resolve, reject) => {
-        const onDrain = () => {
-          cleanup();
-          resolve(undefined);
-        };
-        const onError = (/** @type {unknown} */ error) => {
-          cleanup();
-          reject(error);
-        };
-        const cleanup = () => {
-          this.stream.off("drain", onDrain);
-          this.stream.off("error", onError);
-        };
-        this.stream.once("drain", onDrain);
-        this.stream.once("error", onError);
-      });
+/** @param {Iterable<string>} chunks @param {import("node:stream").Writable} stream @param {number} maximum */
+async function writeChunks(chunks, stream, maximum) {
+  let pending = "";
+  let bytes = 0;
+  const write = (/** @type {string} */ chunk) => {
+    bytes += Buffer.byteLength(chunk, "utf8");
+    if (bytes > maximum) throw new Error(`Parsed artifact exceeds the ${maximum}-byte limit.`);
+    if (stream.closed) throw stream.errored ?? new Error("Parse output stream closed.");
+    return stream.write(chunk, "utf8");
+  };
+  for (const chunk of chunks) {
+    // A full slice can be one unit short when it ends before a surrogate pair.
+    if (chunk.length >= CHUNK_CODE_UNITS - 1) {
+      if (pending && !write(pending)) await waitForDrain(stream);
+      if (!write(chunk)) await waitForDrain(stream);
+    } else {
+      pending += chunk;
+      if (pending.length < CHUNK_CODE_UNITS) continue;
+      if (!write(pending)) await waitForDrain(stream);
+    }
+    pending = "";
+  }
+  if (pending && !write(pending)) await waitForDrain(stream);
+  return bytes;
+}
+
+/** @param {unknown} value @param {number} index */
+function parsePage(value, index) {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    throw new Error(`page ${index} must be an object.`);
+  return /** @type {Record<string, unknown>} */ (value);
+}
+
+/** @param {unknown[]} pages */
+function* textChunks(pages) {
+  for (let pageIndex = 0; pageIndex < pages.length; pageIndex += 1) {
+    const page = parsePage(pages[pageIndex], pageIndex);
+    const pageNum = requiredFinite(page.pageNum, `page ${pageIndex}.pageNum`);
+    const heading = `${pageIndex > 0 ? "\n\n" : ""}--- page ${pageNum} ---\n`;
+    const text = requiredString(page.text, `page ${pageIndex}.text`);
+    if (text.length < CHUNK_CODE_UNITS - heading.length) {
+      yield heading + text;
+    } else {
+      yield heading;
+      yield* plainChunks(text);
     }
   }
+}
 
-  /** @param {string} value */
-  async writeJsonString(value) {
-    for (const chunk of jsonStringChunks(value)) await this.write(chunk);
+/** @param {unknown[]} pages @param {string | undefined} text */
+function* jsonChunks(pages, text) {
+  /** @type {string[] | undefined} */
+  const pageTexts = text === undefined ? [] : undefined;
+
+  yield '{"pages":[';
+  for (let pageIndex = 0; pageIndex < pages.length; pageIndex += 1) {
+    const page = parsePage(pages[pageIndex], pageIndex);
+    if (!Array.isArray(page.textItems))
+      throw new Error(`page ${pageIndex}.textItems must be an array.`);
+    const pageNum = requiredFinite(page.pageNum, `page ${pageIndex}.pageNum`);
+    const width = requiredFinite(page.width, `page ${pageIndex}.width`);
+    const height = requiredFinite(page.height, `page ${pageIndex}.height`);
+    const pageText = requiredString(page.text, `page ${pageIndex}.text`);
+    pageTexts?.push(pageText);
+    yield `${pageIndex > 0 ? "," : ""}{"pageNum":${pageNum},"width":${width},"height":${height},"text":`;
+    yield* jsonStringChunks(pageText);
+    yield ',"textItems":[';
+    for (let itemIndex = 0; itemIndex < page.textItems.length; itemIndex += 1) {
+      const item = projectTextItem(
+        page.textItems[itemIndex],
+        `page ${pageIndex}.textItems[${itemIndex}]`,
+      );
+      if (itemIndex > 0) yield ",";
+      if (item.text.length + (item.fontName?.length ?? 0) <= CHUNK_CODE_UNITS) {
+        yield JSON.stringify(item);
+      } else {
+        yield "{";
+        let separator = "";
+        for (const [key, value] of Object.entries(item)) {
+          yield `${separator}"${key}":`;
+          if (typeof value === "string") yield* jsonStringChunks(value);
+          else yield String(value);
+          separator = ",";
+        }
+        yield "}";
+      }
+    }
+    yield "]}";
   }
+  yield '],"text":';
+  if (pageTexts) {
+    yield '"';
+    for (let pageIndex = 0; pageIndex < pageTexts.length; pageIndex += 1) {
+      if (pageIndex > 0) yield "\\n\\n";
+      yield* jsonStringChunks(pageTexts[pageIndex], false);
+    }
+    yield '"';
+  } else {
+    yield* jsonStringChunks(/** @type {string} */ (text));
+  }
+  yield "}";
 }
 
 /**
@@ -388,70 +454,15 @@ export async function streamParseOutput(
     throw new Error("Parse result must be an object.");
   const result = /** @type {Record<string, unknown>} */ (parseResult);
   if (!Array.isArray(result.pages)) throw new Error("Parse result pages must be an array.");
-  const writer = new BoundedWriter(stream, maximum);
-
+  const pages = result.pages;
   if (outputFormat === "text") {
-    for (let pageIndex = 0; pageIndex < result.pages.length; pageIndex += 1) {
-      const rawPage = result.pages[pageIndex];
-      if (typeof rawPage !== "object" || rawPage === null || Array.isArray(rawPage))
-        throw new Error(`page ${pageIndex} must be an object.`);
-      const page = /** @type {Record<string, unknown>} */ (rawPage);
-      const pageNum = requiredFinite(page.pageNum, `page ${pageIndex}.pageNum`);
-      await writer.write(`${pageIndex > 0 ? "\n\n" : ""}--- page ${pageNum} ---\n`);
-      for (const chunk of plainChunks(requiredString(page.text, `page ${pageIndex}.text`)))
-        await writer.write(chunk);
-    }
-    return { bytes: writer.bytes, pageCount: result.pages.length };
+    const bytes = await writeChunks(textChunks(pages), stream, maximum);
+    return { bytes, pageCount: pages.length };
   }
   if (outputFormat !== "json") throw new Error("Unsupported parse output format.");
-  const text = requiredString(result.text, "Parse result text");
-
-  await writer.write('{"pages":[');
-  for (let pageIndex = 0; pageIndex < result.pages.length; pageIndex += 1) {
-    const rawPage = result.pages[pageIndex];
-    if (typeof rawPage !== "object" || rawPage === null || Array.isArray(rawPage))
-      throw new Error(`page ${pageIndex} must be an object.`);
-    const page = /** @type {Record<string, unknown>} */ (rawPage);
-    if (!Array.isArray(page.textItems))
-      throw new Error(`page ${pageIndex}.textItems must be an array.`);
-    if (pageIndex > 0) await writer.write(",");
-    await writer.write('{"pageNum":');
-    await writer.write(JSON.stringify(requiredFinite(page.pageNum, `page ${pageIndex}.pageNum`)));
-    await writer.write(',"width":');
-    await writer.write(JSON.stringify(requiredFinite(page.width, `page ${pageIndex}.width`)));
-    await writer.write(',"height":');
-    await writer.write(JSON.stringify(requiredFinite(page.height, `page ${pageIndex}.height`)));
-    await writer.write(',"text":');
-    await writer.writeJsonString(requiredString(page.text, `page ${pageIndex}.text`));
-    await writer.write(',"textItems":[');
-    for (let itemIndex = 0; itemIndex < page.textItems.length; itemIndex += 1) {
-      const item = projectTextItem(
-        page.textItems[itemIndex],
-        `page ${pageIndex}.textItems[${itemIndex}]`,
-      );
-      if (itemIndex > 0) await writer.write(",");
-      await writer.write('{"text":');
-      await writer.writeJsonString(item.text);
-      await writer.write(`,"x":${JSON.stringify(item.x)}`);
-      await writer.write(`,"y":${JSON.stringify(item.y)}`);
-      await writer.write(`,"width":${JSON.stringify(item.width)}`);
-      await writer.write(`,"height":${JSON.stringify(item.height)}`);
-      if (item.fontName !== undefined) {
-        await writer.write(',"fontName":');
-        await writer.writeJsonString(item.fontName);
-      }
-      if (item.fontSize !== undefined)
-        await writer.write(`,"fontSize":${JSON.stringify(item.fontSize)}`);
-      if (item.confidence !== undefined)
-        await writer.write(`,"confidence":${JSON.stringify(item.confidence)}`);
-      await writer.write("}");
-    }
-    await writer.write("]}");
-  }
-  await writer.write('],"text":');
-  await writer.writeJsonString(text);
-  await writer.write("}");
-  return { bytes: writer.bytes, pageCount: result.pages.length };
+  const text = "text" in result ? requiredString(result.text, "Parse result text") : undefined;
+  const bytes = await writeChunks(jsonChunks(pages, text), stream, maximum);
+  return { bytes, pageCount: pages.length };
 }
 
 /** Writes a partial file and atomically publishes it on success. @param {unknown} parseResult @param {"text" | "json"} outputFormat @param {string} partialPath @param {string} outputPath @param {number} [maximum] */

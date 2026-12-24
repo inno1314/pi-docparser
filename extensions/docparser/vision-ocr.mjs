@@ -262,7 +262,6 @@ export function mergeVisionPage(target, visionPage) {
  * @param {{
  *   parser: { screenshot(inputPath: string, pages: number[]): Promise<Array<{pageNum: number, width: number, height: number, imageBuffer: Buffer}>> },
  *   inputPath: string,
- *   parseResult: import("@llamaindex/liteparse").ParseResult,
  *   pages: import("@llamaindex/liteparse").ParsedPage[],
  *   stagingDir: string,
  *   ocrLanguage?: string,
@@ -278,7 +277,6 @@ export async function applyVisionOcr(options) {
   await mkdir(workDir, { recursive: false });
   const pageByNumber = new Map(options.pages.map((page) => [page.pageNum, page]));
   const batchSize = Math.min(VISION_BATCH_MAX_PAGES, Math.max(1, options.numWorkers));
-  let changed = false;
   try {
     for (let offset = 0; offset < options.pages.length; offset += batchSize) {
       const batchPages = options.pages.slice(offset, offset + batchSize);
@@ -307,14 +305,10 @@ export async function applyVisionOcr(options) {
       for (const visionPage of visionPages) {
         const target = pageByNumber.get(visionPage.pageNum);
         if (!target) throw new VisionOcrError(`Missing parsed page ${visionPage.pageNum}.`);
-        if (mergeVisionPage(target, visionPage)) changed = true;
+        mergeVisionPage(target, visionPage);
       }
       await Promise.all(images.map((image) => rm(image.path, { force: true })));
     }
-    if (changed) {
-      options.parseResult.text = options.parseResult.pages.map((page) => page.text).join("\n\n");
-    }
-    return options.parseResult;
   } finally {
     await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
   }

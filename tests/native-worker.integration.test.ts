@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -22,6 +23,7 @@ import {
   validateWorkerRequest,
   validateWorkerResponse,
 } from "../extensions/docparser/native-protocol.mjs";
+import { openPageCache } from "../extensions/docparser/page-cache.mjs";
 import type { LiteParseToolConfig, NativeSearchJob } from "../extensions/docparser/types.ts";
 
 const fixture = resolve("assets/diagnostic.pdf");
@@ -66,18 +68,15 @@ export class LiteParse {
       if (control.parseLog) await appendFile(control.parseLog,JSON.stringify({
         selection,ocr:this.config.ocrEnabled,probe:!this.config.emitWordBoxes,
       })+"\\n");
-      if (control.failCount && !this.config.emitWordBoxes) throw new Error("Cannot count");
-      return {pages,text:pages.map(page=>page.text).join("\\n\\n")};
+      return {pages,totalPages:control.failCount ? null : control.pages.length,text:pages.map(page=>page.text).join("\\n\\n")};
     }
-    // A single-page document: page-count probes for later pages find nothing.
-    if (this.config.targetPages && this.config.targetPages !== "1") return { text: "", pages: [] };
     if (control.parseLog) await appendFile(control.parseLog, "parse\\n");
     if (control.rejectPassword)
       throw new Error("Incorrect password: " + this.config.password + " " + JSON.stringify(this.config.password));
     const textItems = control.searchItems ?? [];
     const text = textItems.map((item) => item.text).join(" ");
     return {
-      text,
+      text,totalPages:1,
       pages: [{ pageNum: 1, width: 1, height: 1, text, textItems }],
     };
   }
@@ -589,10 +588,7 @@ test("search, subset extraction and extension OCR each physical page only once",
   assert.equal(first.cached, false);
   assert.equal(first.totalPages, 150);
   const initialCalls = await calls();
-  assert.deepEqual(
-    initialCalls.filter((call) => !call.probe),
-    [{ selection: sequence(1, 100), ocr: true, probe: false }],
-  );
+  assert.deepEqual(initialCalls, [{ selection: sequence(1, 100), ocr: true, probe: false }]);
 
   const outputPath = join(directory, "selection.json");
   const subset = await executor.execute({
@@ -639,6 +635,146 @@ test("search, subset extraction and extension OCR each physical page only once",
   }
 });
 
+test("cache merges independent writers, skips huge entries and keeps OCR safe on text-only reads", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "docparser-writers-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "book.pdf");
+  await writeFile(path, "local test fixture");
+  const options = { ...config, ocrEnabled: true };
+  const page = (pageNum: number, text: string) => ({
+    pageNum,
+    width: 500,
+    height: 600,
+    text,
+    textItems: [{ ...textItem(text), confidence: 0.98 }],
+  });
+  const a = await openPageCache(path, options);
+  const b = await openPageCache(path, options);
+  assert.ok(a && b);
+  try {
+    a.write([page(1, "Çàäà÷è")], 4, true);
+    // An unusually large text item would produce over 64 MiB after escaping.
+    b.write(
+      [page(2, "Second"), page(3, "\u0000".repeat(6 * 1024 * 1024)), page(4, "Fourth")],
+      null,
+      false,
+    );
+  } finally {
+    a.close();
+    b.close();
+  }
+  const reader = await openPageCache(path, options, true);
+  assert.ok(reader);
+  try {
+    assert.equal(reader.totalPages, 4);
+    assert.equal(reader.legacy, true);
+    assert.equal(reader.read(1)?.nativeTextLength, 0);
+    assert.equal(reader.read(2)?.text, "Second");
+    assert.equal(reader.read(3), undefined);
+    assert.equal(reader.read(4)?.text, "Fourth");
+  } finally {
+    reader.close();
+  }
+  const executor = createNativeExecutor({ timeoutMs: 30_000 });
+  t.after(() => executor.dispose());
+  const outputPath = join(directory, "protected.txt");
+  const result = await executor.execute({
+    operation: "parse",
+    inputPath: path,
+    outputPath,
+    stagingDir: join(directory, ".text"),
+    config: { ...options, outputFormat: "text" },
+  });
+  assert.equal(result.cached, true);
+  assert.equal(await readFile(outputPath, "utf8"), "--- page 1 ---\nÇàäà÷è");
+});
+
+test("cache cleanup retains touched pages and discards stale and least recently used payloads", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "docparser-cache-expiry-"));
+  const previous = process.env.PI_DOCPARSER_CACHE_DIR;
+  process.env.PI_DOCPARSER_CACHE_DIR = directory;
+  t.after(async () => {
+    process.env.PI_DOCPARSER_CACHE_DIR = previous;
+    await rm(directory, { recursive: true, force: true });
+  });
+  const page = (pageNum: number) => ({
+    pageNum,
+    width: 100,
+    height: 100,
+    text: `Page ${pageNum}`,
+    textItems: [],
+  });
+  const first = await openPageCache(fixture, { ...config });
+  assert.ok(first);
+  first.write([page(1), page(2), page(3), page(4), page(5)], 6, false);
+  first.close();
+  const database = join(directory, "pages-v1.sqlite");
+  const db = new DatabaseSync(database);
+  try {
+    // Scale up accounting, not fixtures. Refreshing page 1 must protect it
+    // from eviction ahead of page 2. Page 5 is already expired.
+    db.prepare("UPDATE entries SET bytes=?, touched=? + page WHERE page>0").run(
+      64 * 1024 * 1024,
+      Date.now() - 1000,
+    );
+    db.prepare("UPDATE entries SET touched=0 WHERE page=5").run();
+  } finally {
+    db.close();
+  }
+  const second = await openPageCache(fixture, { ...config });
+  assert.ok(second);
+  assert.equal(second.read(1)?.text, "Page 1");
+  second.write([page(6)], 6, false);
+  second.close();
+  const reader = await openPageCache(fixture, { ...config });
+  assert.ok(reader);
+  try {
+    assert.equal(reader.read(1)?.text, "Page 1");
+    assert.equal(reader.read(2), undefined);
+    assert.equal(reader.read(3)?.text, "Page 3");
+    assert.equal(reader.read(4)?.text, "Page 4");
+    assert.equal(reader.read(5), undefined);
+    assert.equal(reader.read(6)?.text, "Page 6");
+  } finally {
+    reader.close();
+  }
+  const check = new DatabaseSync(database);
+  try {
+    assert.equal(
+      check
+        .prepare(
+          "SELECT count(*) AS missing FROM payloads LEFT JOIN entries USING(id) WHERE entries.id IS NULL",
+        )
+        .get()?.missing,
+      0,
+    );
+  } finally {
+    check.close();
+  }
+});
+
+test("an unavailable page cache cannot prevent native parsing", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "docparser-no-cache-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const previous = process.env.PI_DOCPARSER_CACHE_DIR;
+  process.env.PI_DOCPARSER_CACHE_DIR = fixture;
+  t.after(() => {
+    process.env.PI_DOCPARSER_CACHE_DIR = previous;
+  });
+  const executor = createNativeExecutor({ timeoutMs: 30_000 });
+  t.after(() => executor.dispose());
+  const result = await executor.execute({
+    operation: "search",
+    inputPath: fixture,
+    stagingDir: join(directory, ".search"),
+    config,
+    queries: ["Hello"],
+    ...searchDefaults,
+  });
+  assert.equal(result.cached, false);
+  assert.deepEqual(result.queries, [{ total: 1, pages: [1] }]);
+});
+
 test("interleaved sparse selections fill only holes and replace only a damaged page", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "docparser-sparse-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -660,7 +796,6 @@ test("interleaved sparse selections fill only holes and replace only a damaged p
     });
     return { ...result, text: await readFile(outputPath, "utf8") };
   };
-  const existing = new Set(await readdir(cacheDirectory));
   const sparse = await parse("sparse", "1,3,5");
   assert.deepEqual(sparse.pageNumbers, [1, 3, 5]);
   const filled = await parse("filled", "1,2,3,4,5");
@@ -670,11 +805,16 @@ test("interleaved sparse selections fill only holes and replace only a damaged p
   const blank = await parse("blank", "2");
   assert.equal(blank.cached, true);
   assert.deepEqual(blank.emptyPages, [2]);
-  const bad = (await readdir(cacheDirectory)).find(
-    (name) => !existing.has(name) && name.endsWith(".3.json"),
-  );
-  assert.ok(bad);
-  await writeFile(join(cacheDirectory, bad), "{");
+  const db = new DatabaseSync(join(cacheDirectory, "pages-v1.sqlite"));
+  try {
+    const damage = db
+      .prepare(`UPDATE payloads SET data='{' WHERE id IN (SELECT id FROM entries WHERE page=3)
+      AND json_extract(data, '$.text')='Gamma'`)
+      .run();
+    assert.equal(damage.changes, 1);
+  } finally {
+    db.close();
+  }
   const fixed = await parse("fixed", "1,2,3,4,5");
   assert.equal(fixed.text, filled.text);
   assert.equal(fixed.cached, false);
@@ -684,7 +824,7 @@ test("interleaved sparse selections fill only holes and replace only a damaged p
     .split("\n")
     .map((line) => JSON.parse(line));
   assert.deepEqual(
-    calls.filter((call) => !call.probe).map((call) => call.selection),
+    calls.map((call) => call.selection),
     [[1, 3, 5], [2, 4], [3]],
   );
 });

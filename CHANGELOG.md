@@ -19,10 +19,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - All three tools report coverage separately from preview or excerpt limits. Screenshot results identify which saved pages appear inline.
 - Search and parse now reuse individual pages across different ranges and page budgets. Reading a section after searching a book skips OCR for pages already in the cache.
 
+### Changed
+
+- Page counts now come from the original LiteParse call, including searches on selected pages.
+- A local SQLite cache stores new pages together. Plain text reads skip word positions. Large JSON exports stream text without joining the entire document first.
+- Search reuses normalized text and fuzzy word comparisons. Continuing a folder search within the first 200 hits no longer needs a second pass.
+
 ### Fixed
 
 - Apple Vision no longer repeats a line when its words are stored in separate native PDF text boxes.
 - Parallel Vision jobs now report the first recognition error without racing other page operations.
+- A LibreOffice conversion timeout stops the worker process tree before the next queued document starts.
 
 ## [5.1.0] - 2026-12-07
 
