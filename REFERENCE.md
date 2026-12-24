@@ -2,7 +2,7 @@
 
 See the [README](./README.md) for installation and examples of what to ask your agent.
 
-DocParser uses [`@llamaindex/liteparse`](https://github.com/run-llama/liteparse) 2.12.0, a Rust/PDFium-based local parser. On macOS 14 or newer, automatic OCR prefers the bundled Apple Vision helper after native-text extraction. Other systems and failed automatic Vision attempts fall back to LiteParse/Tesseract. Tesseract may download missing language data unless local `.traineddata` files are supplied. Configuring `ocrServerUrl` sends OCR work to that server.
+DocParser uses [`@llamaindex/liteparse`](https://github.com/run-llama/liteparse) 2.23.4, a Rust/PDFium-based local parser. On macOS 14 or newer, automatic OCR prefers the bundled Apple Vision helper after native-text extraction. Other systems and failed automatic Vision attempts fall back to LiteParse/Tesseract. Tesseract may download missing language data unless local `.traineddata` files are supplied. Configuring `ocrServerUrl` sends OCR work to that server.
 
 ## What this package provides
 
@@ -128,6 +128,12 @@ document_search ./lectures/quantum-cryptography.pdf --pages 32-48 --queries 'п�
 | `regex`          | JavaScript patterns without enclosing slashes        | Runs on reconstructed lines with `gmu` and, by default, `i`. Whitespace and line-break hyphenation have already been processed. `\\b` is ASCII-only; use Unicode letter or digit classes for boundaries. |
 
 Search works on extracted text or OCR, one physical page at a time. Even `exact` uses the reading order and geometric separators between text items, not the original PDF bytes. `caseSensitive` defaults to false except in `exact` and only changes case matching. `glob` and `substring` also normalize accents, `ё/е` (but not `й/и`), ligatures, dashes, quotes and line-break hyphenation. `fuzzy: true` is for `glob` only. It tolerates small spelling errors in wildcard-free words of at least four letters, never numbers.
+
+### Reading order and punctuation
+
+Text output, JSON items and search use the same reading order. DocParser reads parallel blocks of horizontal prose down each column, from left to right. Short tabular cells stay in row order. On pages with both native and recognized text, the position of each line determines where it belongs. Columns are inferred from whitespace and line geometry, not from language. Use `document_screenshot` to check ambiguous layouts.
+
+Native PDF extraction preserves typographic punctuation. For example, `QUAY-52` and `QUAY‑52` are distinct in `exact` and `regex`, but `substring` matches both. Use `[-−]` in a regex when either a hyphen or a mathematical minus is acceptable. OCR can still misread similar marks.
 
 ### Check coverage before claiming absence
 
@@ -382,7 +388,7 @@ Run `bun run bench` from a development checkout after installing the locked depe
 
 This package depends on:
 
-- [`@llamaindex/liteparse`](https://github.com/run-llama/liteparse) 2.12.0
+- [`@llamaindex/liteparse`](https://github.com/run-llama/liteparse) 2.23.4
 - license: Apache-2.0
 - purpose: local document parsing, OCR, screenshots, search, and conversion support
 

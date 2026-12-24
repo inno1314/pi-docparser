@@ -170,6 +170,106 @@ test("OCR lines of two columns are read column by column", () => {
   assert.equal(result.hits[0].after, " в ноль правая колонка продолжение справа");
 });
 
+test("native columns respect spanning headings and keep cross-line boxes and pagination", () => {
+  const section = page([
+    item("A heading across the page", 25, 10, 510),
+    item("A keeper checks", 25, 24, 160),
+    item("A driver checks", 305, 23, 140),
+    item("the front gate", 25, 40, 130),
+    item("the rear door", 305, 39, 130),
+    item("Next paragraph", 25, 106, 170),
+    item("Another paragraph", 305, 105, 150),
+    item("Notes spanning both columns", 25, 127, 490),
+    item("First final line", 25, 140, 180),
+    item("First appendix line", 305, 139, 165),
+    item("Second final line", 25, 155, 175),
+    item("Last appendix line", 305, 154, 150),
+    item("Page 3", 25, 780, 40),
+  ]);
+  const result = search(
+    [section],
+    ["keeper checks the front", "checks A driver", "rear door Another", "columns First final"],
+  );
+  assert.deepEqual(
+    result.queries.map((q) => q.total),
+    [1, 0, 1, 1],
+  );
+  assert.deepEqual(
+    result.hits[0].rects?.map((rect) => rect.y),
+    [24, 40],
+  );
+  assert.equal(result.hits[1].x, 305);
+  const hits = search([section], ["paragraph"], { window: { offset: 1, limit: 1 } });
+  assert.equal(hits.hits[0].y, 105);
+  assert.match(
+    hits.hits[0].after,
+    /Notes spanning both columns First final line Second final line First appendix/,
+  );
+});
+
+test("three columns of staggered prose do not mix the next column into a sentence", () => {
+  const items = [0, 1, 2].flatMap((n) => [
+    item(`Left line ${n}`, 10, 20 + n * 18, 140),
+    item(`Middle line ${n}`, 210, 22 + n * 18, 150),
+    item(`Right line ${n}`, 410, 19 + n * 18, 155),
+  ]);
+  const result = search(
+    [page(items)],
+    ["line 0 Left line 1", "line 0 Middle line 1", "line 0 Right line 1", "line 0 Middle line 0"],
+  );
+  assert.deepEqual(
+    result.queries.map((q) => q.total),
+    [1, 1, 1, 0],
+  );
+});
+
+test("a mixed page interleaves native headings, scanned paragraphs and the native footer by position", () => {
+  const mixed = page([
+    item("Section four", 30, 10, 180),
+    item("Notes and dates", 30, 80, 150),
+    item("Archive footer", 30, 700, 110),
+    item("Greenhouse", 30, 40, 130, { confidence: 0.91 }),
+    item("Morning round", 30, 110, 210, { confidence: 0.98 }),
+  ]);
+  const results = search(
+    [mixed],
+    [
+      "Section four Greenhouse",
+      "Greenhouse Notes",
+      "dates Morning",
+      "round Archive",
+      "footer Greenhouse",
+    ],
+  );
+  assert.deepEqual(
+    results.queries.map((q) => q.total),
+    [1, 1, 1, 1, 0],
+  );
+  assert.equal(results.hits[3].source, "ocr");
+  assert.deepEqual(
+    results.hits[3].rects?.map((rect) => rect.y),
+    [110, 700],
+  );
+  const footer = search([mixed], ["Archive footer"], { match: "exact" }).hits[0];
+  assert.equal(footer.source, "text");
+  assert.match(footer.before, /Morning round\n$/);
+});
+
+test("columns of numbers and short labels still read across rows for native text and OCR", () => {
+  for (const options of [{}, { confidence: 0.92 }]) {
+    const entries = [0, 1, 2, 3].flatMap((n) => [
+      item(`Reference ${n}`, 10, 30 + n * 20, 80, options),
+      item(`${10 + n}.21`, 130, 30 + n * 20, 45, options),
+      item(`Lot ${n}`, 290, 30 + n * 20, 55, options),
+    ]);
+    const result = search([page(entries)], ["Reference 1 11.21 Lot 1", "Reference 1 Reference 2"]);
+    assert.deepEqual(
+      result.queries.map((q) => q.total),
+      [1, 0],
+    );
+  }
+});
+
 test("substring matches inside words; glob does not", () => {
   const pages = [lines("квантовой fodhelper.exe,269")];
   assert.equal(search(pages, ["вант"]).queries[0].total, 0);

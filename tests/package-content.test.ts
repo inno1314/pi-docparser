@@ -23,8 +23,10 @@ async function dryRunPackagePaths(): Promise<string[]> {
   return results[0].files.map(({ path }) => path).sort();
 }
 
+const packedPaths = dryRunPackagePaths();
+
 test("published package contains worker runtime and legal/skill assets but no tests", async () => {
-  const paths = await dryRunPackagePaths();
+  const paths = await packedPaths;
   const requiredPaths = [
     "LICENSE",
     "README.md",
@@ -39,6 +41,7 @@ test("published package contains worker runtime and legal/skill assets but no te
     "extensions/docparser/office-conversion.mjs",
     "extensions/docparser/page-cache.mjs",
     "extensions/docparser/process-tree.mjs",
+    "extensions/docparser/reading-order.mjs",
     "extensions/docparser/search-match.mjs",
     "licenses/LiteParse-APACHE-2.0.txt",
     "native/vision-ocr.swift",
@@ -66,17 +69,12 @@ test("the packed worker has a plain-JavaScript project import graph", async () =
     ([, specifier]) => specifier,
   );
 
-  assert.deepEqual(relativeImports.sort(), [
-    "./native-protocol.mjs",
-    "./native-runtime.mjs",
-    "./office-conversion.mjs",
-    "./page-cache.mjs",
-    "./parse-output.mjs",
-    "./search-match.mjs",
-    "./vision-ocr.mjs",
-  ]);
-  assert.equal(
-    relativeImports.every((specifier) => specifier.endsWith(".mjs")),
-    true,
-  );
+  const files = new Set(await packedPaths);
+  for (const specifier of relativeImports) {
+    assert.ok(specifier.endsWith(".mjs"), `worker requires plain JS: ${specifier}`);
+    assert.ok(
+      files.has(`extensions/docparser/${specifier.slice(2)}`),
+      `worker dependency missing from package: ${specifier}`,
+    );
+  }
 });

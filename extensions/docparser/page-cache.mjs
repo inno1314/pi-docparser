@@ -5,6 +5,7 @@ import { lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { projectDocumentPage } from "./parse-output.mjs";
+import { needsGeometry } from "./reading-order.mjs";
 
 const CACHE_MAX_BYTES = 256 * 1024 * 1024;
 const ENTRY_MAX_BYTES = 64 * 1024 * 1024;
@@ -146,10 +147,11 @@ export async function openPageCache(inputPath, config, textOnly = false) {
  */
 function documentCache(db, key, inputPath, config, textOnly) {
   const hasEntries = !!db.prepare("SELECT 1 FROM entries WHERE document=? LIMIT 1").get(key);
-  // Plain text reads do not need to fetch, decode or reproject the word boxes.
+  // Avoid loading geometry on plain text reads unless the original projection
+  // might need reordering. Read header and items from the same SQLite snapshot.
   const select =
-    db.prepare(`SELECT ${textOnly ? "data" : "data,items"} FROM entries JOIN payloads USING(id)
-    WHERE document=? AND page=? AND bytes<=?`);
+    db.prepare(`SELECT data, ${textOnly ? "CASE WHEN json_extract(data, '$.layout') THEN items END AS items" : "items"}
+    FROM entries JOIN payloads USING(id) WHERE document=? AND page=? AND bytes<=?`);
   /** @type {number[]} */
   const touched = [];
   /** @param {number} number */
@@ -160,7 +162,8 @@ function documentCache(db, key, inputPath, config, textOnly) {
     if (number === PAGE_COUNT) return Number(row.data);
     if (number === CP1251) return row.data === "true";
     const value = JSON.parse(row.data);
-    value.textItems = textOnly ? [] : JSON.parse(/** @type {string} */ (row.items));
+    value.textItems =
+      textOnly && !value.layout ? [] : JSON.parse(/** @type {string} */ (row.items));
     return value;
   }
   const count = hasEntries ? read(PAGE_COUNT) : undefined;
@@ -224,7 +227,8 @@ function documentCache(db, key, inputPath, config, textOnly) {
             const nativeTextLength =
               page.nativeTextLength ??
               (textItems.some((item) => item.confidence !== undefined) ? 0 : undefined);
-            const data = JSON.stringify({ pageNum, width, height, text, nativeTextLength });
+            const layout = needsGeometry(textItems) || undefined;
+            const data = JSON.stringify({ pageNum, width, height, text, nativeTextLength, layout });
             store(pageNum, data, JSON.stringify(textItems));
           }
           if (total !== null && total !== totalPages) store(PAGE_COUNT, String(total));

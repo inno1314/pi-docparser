@@ -46,6 +46,10 @@ The register timing in this mode uses just `Inspection` with OCR off, expecting 
 
 ## Recorded comparisons
 
+[Reading order and punctuation versus v6.1.0](./baselines/macos-arm64-6.1.0-vs-reading-order.json) compares the tagged release with the updated layout handling and LiteParse 2.23.4. No fixture, expected result or scoring rule changed. The 544 character edits on the two-column page and 48 on the mixed page dropped to zero. Preserving punctuation eliminated the remaining eight edits and three missed queries. All 13 reference pages matched after whitespace and NFC normalization. This set contains one multi-column document and one mixed page, not a representative sample of every layout.
+
+Seven paired runs on the 120-page register measured a cost: median cold search increased from 144.5 to 159.7 ms and repeated search from 64.3 to 66.8 ms. Both candidates identify as 6.1.0. Compare `sourceSha256` and `liteparse` to tell them apart. To repeat the run, extract `v6.1.0` and install its pinned LiteParse inside the baseline as in the example below, substituting `v6.1.0` for `42ba8df` and choosing a fresh directory.
+
 [Before and after the performance changes](./baselines/macos-arm64-42ba8df-vs-optimized.json) compares commit `42ba8df` (LiteParse 2.10.1) with the optimized worker (LiteParse 2.12.0). Both identify as DocParser 6.0.0. Use the `sourceSha256` and `liteparse` fields to distinguish them. The run alternated candidates for seven pairs on Apple M4 with Node 26.7.0. The quality set yielded identical scores per page and query. The 120-page register measures end-to-end calls with OCR off, including worker startup. It does not measure OCR speed.
 
 ```sh

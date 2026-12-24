@@ -199,6 +199,123 @@ test("real worker parses, searches, and screenshots a minimal PDF through bounde
   );
 });
 
+test("column order agrees across native PDF search, JSON and a text-only cache hit", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "docparser-columns-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const executor = createNativeExecutor({ timeoutMs: 30_000 });
+  t.after(() => executor.dispose());
+  const inputPath = resolve("benchmarks/corpus/pdf/columns-shift-guide.pdf");
+  const queries = [
+    "west latch after the first delivery",
+    "west latch Вечерний обход",
+    "биркой и оставляет",
+    "почтой Route card W7",
+  ];
+  const search = await executor.execute({
+    operation: "search",
+    inputPath,
+    config,
+    stagingDir: join(directory, ".search"),
+    ...searchDefaults,
+    queries,
+    window: { offset: 0, limit: 8 },
+  });
+  assert.deepEqual(
+    search.queries.map((q) => q.total),
+    [1, 0, 1, 1],
+  );
+  assert.ok(search.hits[0].rects?.every((box) => box.x + box.width < 300));
+  assert.ok(search.hits[1].rects?.every((box) => box.x > 300));
+  const outputPath = join(directory, "ordered.json");
+  const saved = await executor.execute({
+    operation: "parse",
+    inputPath,
+    outputPath,
+    config,
+    stagingDir: join(directory, ".json"),
+  });
+  assert.equal(saved.cached, true);
+  const data = JSON.parse(await readFile(outputPath, "utf8"));
+  assert.equal(data.text, data.pages[0].text);
+  const expected =
+    /^West gate shift guide\s+Morning latch\s+The morning keeper[\s\S]+that card\.\s+Вечерний обход\s+Вечерний обход начинают[\s\S]+почтой\.\s+Route card W7$/u;
+  assert.match(data.text, expected);
+  assert.match(data.pages[0].textItems.map((i: { text: string }) => i.text).join(" "), expected);
+  const path = join(directory, "ordered.txt");
+  const text = await executor.execute({
+    operation: "parse",
+    inputPath,
+    outputPath: path,
+    config: { ...config, outputFormat: "text" },
+    stagingDir: join(directory, ".text"),
+  });
+  assert.equal(text.cached, true);
+  assert.equal(await readFile(path, "utf8"), `--- page 1 ---\n${data.text}`);
+});
+
+test("literal PDF punctuation survives extraction, exact search and cached table rows", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "docparser-symbols-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const executor = createNativeExecutor({ timeoutMs: 30_000 });
+  t.after(() => executor.dispose());
+  const path = resolve("benchmarks/corpus/pdf/identifier-notes.pdf");
+  const queries = ["QUAY-52", "QUAY‑52", "QUAY–52", "QUAY—52", "QUAY−52"];
+  const result = await executor.execute({
+    operation: "search",
+    inputPath: path,
+    config,
+    stagingDir: join(directory, ".literal"),
+    queries,
+    ...searchDefaults,
+    match: "exact",
+    caseSensitive: true,
+    window: { offset: 0, limit: 6 },
+  });
+  assert.deepEqual(
+    result.queries.map((q) => q.total),
+    [1, 1, 1, 1, 1],
+  );
+  assert.deepEqual(
+    result.hits.map((hit) => hit.text),
+    queries,
+  );
+  const folded = await executor.execute({
+    operation: "search",
+    inputPath: path,
+    config,
+    stagingDir: join(directory, ".folded"),
+    queries: ["QUAY-52"],
+    ...searchDefaults,
+    match: "substring",
+  });
+  assert.equal(folded.cached, true);
+  assert.equal(folded.queries[0].total, 5);
+  const inputPath = resolve("benchmarks/corpus/pdf/table-pump-readings.pdf");
+  const outputPath = join(directory, "table.txt");
+  await executor.execute({
+    operation: "parse",
+    inputPath,
+    outputPath,
+    stagingDir: join(directory, ".table"),
+    config: { ...config, outputFormat: "text" },
+  });
+  assert.match(await readFile(outputPath, "utf8"), /A21\s+96\.0\s+96\.5\s+−0\.5\s+B07\s+112\.5/u);
+  const table = await executor.execute({
+    operation: "search",
+    inputPath,
+    config,
+    stagingDir: join(directory, ".query"),
+    ...searchDefaults,
+    match: "regex",
+    queries: [String.raw`A21\s+96\.0\s+96\.5\s+−0\.5`, String.raw`(?<![\d.])-0\.5`],
+  });
+  assert.equal(table.cached, true);
+  assert.deepEqual(
+    table.queries.map((q) => q.total),
+    [1, 0],
+  );
+});
+
 test("real worker reports actual pages, gaps and empty pages in a selection", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "native-worker-page-count-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -357,7 +474,9 @@ test(
       config: visionConfig,
     });
     const output = JSON.parse(await readFile(outputPath, "utf8"));
-    assert.match(output.text, /Hello\s+Pi/i);
+    assert.match(output.text, /Hello\s+Pi[\s\S]*Footer\s+7/i);
+    assert.equal(output.pages[0].text, output.text);
+    assert.match(output.pages[0].textItems.at(-1).text, /Footer\s+7/i);
     assert.equal(output.text.match(/Footer\s+7/gi)?.length, 1);
     const footer = output.pages[0].textItems.filter((item: { text: string }) =>
       /Footer\s+7/i.test(item.text),
@@ -365,19 +484,31 @@ test(
     assert.equal(footer.length, 1);
     assert.equal(footer[0].confidence, undefined);
 
+    const textPath = join(directory, "mixed.txt");
+    const plain = await executor.execute({
+      operation: "parse",
+      inputPath,
+      config: { ...visionConfig, outputFormat: "text" },
+      stagingDir: join(directory, ".cached-text"),
+      outputPath: textPath,
+    });
+    assert.equal(plain.cached, true);
+    assert.equal(await readFile(textPath, "utf8"), `--- page 1 ---\n${output.text}`);
     const searched = await executor.execute({
       operation: "search",
       inputPath,
       stagingDir: join(directory, ".vision-search"),
-      queries: ["Hello Pi"],
+      queries: ["Hello Pi", "Footer 7"],
       ...searchDefaults,
       window: { offset: 0, limit: 5 },
       config: { ...visionConfig, targetPages: "1", maxPages: 100 },
     });
     assert.equal(searched.cached, true);
-    assert.ok(
-      searched.hits.some((hit) => hit.pageNum === 1 && hit.width > 0 && hit.source === "ocr"),
-    );
+    const [bodyHit, footerHit] = searched.hits;
+    assert.equal(bodyHit.source, "ocr");
+    assert.equal(footerHit.source, "text");
+    assert.ok(bodyHit.y < footerHit.y);
+    assert.match(footerHit.before, /Hello\s+Pi/i);
   },
 );
 

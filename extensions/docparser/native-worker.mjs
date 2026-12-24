@@ -15,6 +15,7 @@ import {
 } from "./native-protocol.mjs";
 import { loadLiteParse } from "./native-runtime.mjs";
 import { openPageCache } from "./page-cache.mjs";
+import { inReadingOrder } from "./reading-order.mjs";
 import {
   projectDocumentPages,
   recoverDocumentPages,
@@ -45,6 +46,10 @@ function liteParseConfig(request) {
   return {
     outputFormat: /** @type {"text" | "json"} */ (config.outputFormat),
     ocrEnabled: /** @type {boolean} */ (config.ocrEnabled),
+    ocrBackend: "tesseract",
+    // Exact and regex searches need the original characters. Other modes fold
+    // punctuation themselves, with an offset map back to the original boxes.
+    normalizePunctuation: false,
     ocrLanguage: /** @type {string | undefined} */ (config.ocrLanguage),
     ocrServerUrl: /** @type {string | undefined} */ (config.ocrServerUrl),
     numWorkers: /** @type {number} */ (config.numWorkers),
@@ -150,6 +155,9 @@ async function runParse(request) {
   await requireAbsent(outputPath, "Parse output");
   const partialPath = join(stagingDir, `${basename(outputPath)}.partial`);
   const { pages, totalPages, cached } = await loadDocumentPages(request);
+  // Repair native encoding before interleaving those items with OCR. Cached
+  // projections keep the original prefix intact for subsequent selections.
+  for (let i = 0; i < pages.length; i++) pages[i] = inReadingOrder(pages[i]);
   const outputFormat = /** @type {{outputFormat: "text" | "json"}} */ (request.config).outputFormat;
   const metadata = await writeParseOutputFile(
     { pages },

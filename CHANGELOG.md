@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows semantic versioning.
 
+## [6.1.1] - 2026-12-25
+
+### Fixed
+
+- Parse and search read multi-column prose down each column instead of alternating between neighboring lines.
+- Scanned body text now precedes a selectable footer on mixed pages, including when reading cached text.
+- Native PDF extraction preserves mathematical minus signs, nonbreaking hyphens and typographic punctuation for literal searches and regular expressions. Normalized searches still match across dash variants.
+
 ## [6.1.0] - 2026-12-25
 
 The tool parameters and saved JSON format are unchanged from 6.0.0 on `main`. If you are upgrading from the previous tag, `v5.1.0`, see the [6.0 migration guide](./REFERENCE.md#migrating-to-60).

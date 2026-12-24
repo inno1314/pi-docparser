@@ -25,13 +25,13 @@
  * @typedef {{ start: number, end: number, item: number, offset: number }} ItemSpan
  */
 
+import { isHorizontal, itemSeparator, readingOrder, rowOverlap } from "./reading-order.mjs";
+
 export const SEARCH_MATCH_MODES = /** @type {const} */ (["glob", "substring", "exact", "regex"]);
 
 const CONTEXT_CHARS = 80;
 const MATCH_TEXT_MAX_CHARS = 200;
-const BAND_GAP_RATIO = 1.5;
 const MAX_HIT_RECTS = 8;
-const GLUE_GAP_RATIO = 0.1;
 
 const WORD = "[\\p{L}\\p{N}]";
 const NON_WORD = "[^\\p{L}\\p{N}]";
@@ -266,32 +266,6 @@ export function compileSearchQuery(query, options) {
   };
 }
 
-/** @param {SearchRect} a @param {SearchRect} b */
-function rowOverlap(a, b) {
-  const minimumHeight = Math.min(a.height, b.height);
-  const overlap = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
-  return minimumHeight > 0 ? overlap >= minimumHeight * 0.5 : Math.abs(a.y - b.y) < 1;
-}
-
-/**
- * 0: glue (same word), 1: space, 2: line break.
- * @param {SearchItem} previous
- * @param {SearchItem} item
- */
-function itemSeparator(previous, item) {
-  if (!rowOverlap(previous, item)) return 2;
-  const minimumHeight = Math.max(0, Math.min(previous.height, item.height));
-  const gap = item.x - (previous.x + previous.width);
-  if (gap < -Math.max(minimumHeight, 1)) return 2;
-  return gap <= minimumHeight * GLUE_GAP_RATIO ? 0 : 1;
-}
-
-/** @param {number | undefined} rotation */
-function isHorizontal(rotation) {
-  const degrees = (((rotation ?? 0) % 360) + 360) % 360;
-  return degrees < 2 || degrees > 358;
-}
-
 /** @param {number} value */
 function round(value) {
   return Math.round(value * 100) / 100;
@@ -442,68 +416,6 @@ function* fuzzyTokenRanges(text, tokens, wordMatches) {
   }
 }
 
-/**
- * Splits item indices into groups separated by empty gaps of at least
- * `minimumGap` along one axis, in axis order.
- * @param {SearchItem[]} items
- * @param {number[]} block
- * @param {"x" | "y"} axis
- * @param {number} minimumGap
- */
-function splitAtGaps(items, block, axis, minimumGap) {
-  const extent = axis === "x" ? "width" : "height";
-  const sorted = block.slice().sort((a, b) => items[a][axis] - items[b][axis]);
-  /** @type {number[][]} */
-  const groups = [[sorted[0]]];
-  let end = items[sorted[0]][axis] + items[sorted[0]][extent];
-  for (const index of sorted.slice(1)) {
-    const item = items[index];
-    if (item[axis] - end >= minimumGap) groups.push([index]);
-    else /** @type {number[]} */ (groups.at(-1)).push(index);
-    end = Math.max(end, item[axis] + item[extent]);
-  }
-  return groups;
-}
-
-/**
- * Parser order for native text. OCR lines follow it in reading order: blocks
- * split at empty vertical gutters (columns, left to right) first, then at wide
- * horizontal gaps (top to bottom); leaves read row by row. Without this, OCR
- * of a two-column page interleaves lines from both columns.
- * @param {SearchItem[]} items
- */
-function readingOrder(items) {
-  /** @type {number[]} */
-  const order = [];
-  /** @type {number[]} */
-  const ocr = [];
-  items.forEach((item, index) => (item.confidence === undefined ? order : ocr).push(index));
-  if (ocr.length === 0) return order;
-  const heights = ocr.map((index) => items[index].height).sort((a, b) => a - b);
-  const lineHeight = Math.max(1, heights[heights.length >> 1]);
-  /** @type {number[][]} */
-  const stack = [ocr];
-  while (stack.length > 0) {
-    const block = /** @type {number[]} */ (stack.pop());
-    const columns = block.length > 1 ? splitAtGaps(items, block, "x", lineHeight) : [block];
-    const groups =
-      columns.length > 1 ? columns : splitAtGaps(items, block, "y", lineHeight * BAND_GAP_RATIO);
-    if (groups.length > 1) {
-      for (let index = groups.length - 1; index >= 0; index -= 1) stack.push(groups[index]);
-      continue;
-    }
-    /** @type {number[][]} */
-    const rows = [];
-    for (const index of block.slice().sort((a, b) => items[a].y - items[b].y)) {
-      const row = rows.at(-1);
-      if (row && rowOverlap(items[row[0]], items[index])) row.push(index);
-      else rows.push([index]);
-    }
-    for (const row of rows) order.push(...row.sort((a, b) => items[a].x - items[b].x));
-  }
-  return order;
-}
-
 export class PageText {
   /** @param {SearchPage} page */
   constructor(page, exact = false, mapItems = true) {
@@ -527,8 +439,9 @@ export class PageText {
     let previous;
     const visible = /[^\s\p{Cc}\p{Cf}]+/gu;
 
-    for (const index of readingOrder(page.textItems)) {
-      const item = page.textItems[index];
+    this.items = readingOrder(page.textItems);
+    for (let index = 0; index < this.items.length; index++) {
+      const item = this.items[index];
       const text = item.text;
       if (!text) continue;
       if (exact) {
@@ -769,7 +682,7 @@ export class PageText {
         span = items[start++];
       }
       const to = span.offset + Math.min(range.end, span.end) - span.start;
-      const item = this.page.textItems[index];
+      const item = this.items[index];
       const box = itemRangeBox(item, from, to);
       approximate ||= box.approximate;
       if (item.confidence !== undefined)
