@@ -194,21 +194,67 @@ async function executeHelper(request) {
 }
 
 /**
- * Keep the native text where Vision saw the same line. Vision returns line
- * boxes, so use coverage of its box rather than rejecting any overlap:
- * an OCR line can extend well beyond an isolated native label.
+ * Vision returns lines, while a PDF can store each word separately. Sweep the
+ * native boxes from left to right, counting only their union inside the line.
  * @param {import("@llamaindex/liteparse").TextItem} item
- * @param {import("@llamaindex/liteparse").TextItem[]} nativeItems
+ * @param {import("@llamaindex/liteparse").TextItem[]} nativeByX
  */
-function isCoveredByNativeText(item, nativeItems) {
+function isCoveredByNativeText(item, nativeByX) {
   const right = item.x + item.width;
   const bottom = item.y + item.height;
-  return nativeItems.some((native) => {
+  let covered = 0;
+  let cursor = item.x;
+  for (const native of nativeByX) {
+    if (native.x >= right) break;
+    const end = Math.min(right, native.x + native.width);
+    if (end <= cursor) continue;
     const overlapY = Math.min(bottom, native.y + native.height) - Math.max(item.y, native.y);
-    if (overlapY < item.height / 2) return false;
-    const overlapX = Math.min(right, native.x + native.width) - Math.max(item.x, native.x);
-    return overlapX >= item.width * 0.6;
-  });
+    if (overlapY < item.height / 2 || !native.text.trim()) continue;
+    covered += end - Math.max(cursor, native.x);
+    if (covered >= item.width * 0.6) return true;
+    cursor = end;
+  }
+  return false;
+}
+
+/**
+ * @typedef {Pick<import("@llamaindex/liteparse").ParsedPage, "width" | "height" | "text" | "textItems">} PageText
+ */
+
+/**
+ * Merge a pixel-space Vision result into a PDF page without changing native reading order.
+ * @param {PageText & {nativeTextLength?: number}} target
+ * @param {PageText} visionPage
+ */
+export function mergeVisionPage(target, visionPage) {
+  if (!visionPage.textItems.length) return false;
+  const scaleX = target.width / visionPage.width;
+  const scaleY = target.height / visionPage.height;
+  const nativeByX =
+    target.textItems.length > 1
+      ? target.textItems.slice().sort((a, b) => a.x - b.x)
+      : target.textItems;
+  const recognized = [];
+  for (const item of visionPage.textItems) {
+    const scaled = {
+      ...item,
+      x: item.x * scaleX,
+      y: item.y * scaleY,
+      width: item.width * scaleX,
+      height: item.height * scaleY,
+    };
+    if (!isCoveredByNativeText(scaled, nativeByX)) recognized.push(scaled);
+  }
+  if (recognized.length === 0) return false;
+  if (target.textItems.length === 0) {
+    target.text = visionPage.text;
+    target.textItems = recognized;
+  } else {
+    target.nativeTextLength = target.text.length;
+    target.text = [target.text, ...recognized.map((item) => item.text)].join("\n");
+    for (const item of recognized) target.textItems.push(item);
+  }
+  return true;
 }
 
 /**
@@ -261,30 +307,7 @@ export async function applyVisionOcr(options) {
       for (const visionPage of visionPages) {
         const target = pageByNumber.get(visionPage.pageNum);
         if (!target) throw new VisionOcrError(`Missing parsed page ${visionPage.pageNum}.`);
-        const scaleX = target.width / visionPage.width;
-        const scaleY = target.height / visionPage.height;
-        const recognized = [];
-        for (const item of visionPage.textItems) {
-          const scaled = {
-            ...item,
-            x: item.x * scaleX,
-            y: item.y * scaleY,
-            width: item.width * scaleX,
-            height: item.height * scaleY,
-          };
-          if (!isCoveredByNativeText(scaled, target.textItems)) recognized.push(scaled);
-        }
-        if (recognized.length === 0) continue;
-        if (target.textItems.length === 0) {
-          target.text = visionPage.text;
-          target.textItems = recognized;
-        } else {
-          // Keep the native prefix identifiable after merging and caching.
-          Object.assign(target, { nativeTextLength: target.text.length });
-          target.text = [target.text, ...recognized.map((item) => item.text)].join("\n");
-          for (const item of recognized) target.textItems.push(item);
-        }
-        changed = true;
+        if (mergeVisionPage(target, visionPage)) changed = true;
       }
       await Promise.all(images.map((image) => rm(image.path, { force: true })));
     }

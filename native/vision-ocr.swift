@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Vision
 import CoreML
+import os
 
 private struct ImageInput: Decodable {
     let pageNum: Int
@@ -126,6 +127,11 @@ private func recognize(_ input: ImageInput, requestConfig: HelperRequest) throws
     )
 }
 
+private struct BatchState {
+    var pages: [PageOutput] = []
+    var firstError: Error?
+}
+
 private func run() throws {
     let input = FileHandle.standardInput.readDataToEndOfFile()
     let helperRequest = try JSONDecoder().decode(HelperRequest.self, from: input)
@@ -134,31 +140,27 @@ private func run() throws {
     queue.maxConcurrentOperationCount = workers
     queue.qualityOfService = .userInitiated
 
-    let lock = NSLock()
-    var pages: [PageOutput] = []
-    var firstError: Error?
-
+    let batch = OSAllocatedUnfairLock(initialState: BatchState())
     for image in helperRequest.images {
         queue.addOperation {
-            guard firstError == nil else { return }
+            guard batch.withLock({ $0.firstError == nil }) else { return }
             do {
                 let page = try autoreleasepool {
                     try recognize(image, requestConfig: helperRequest)
                 }
-                lock.lock()
-                pages.append(page)
-                lock.unlock()
+                batch.withLock { $0.pages.append(page) }
             } catch {
-                lock.lock()
-                if firstError == nil { firstError = error }
-                lock.unlock()
+                batch.withLock { state in
+                    if state.firstError == nil { state.firstError = error }
+                }
             }
         }
     }
     queue.waitUntilAllOperationsAreFinished()
-    if let firstError { throw firstError }
+    let result = batch.withLock { $0 }
+    if let firstError = result.firstError { throw firstError }
 
-    let output = HelperOutput(pages: pages.sorted { $0.pageNum < $1.pageNum })
+    let output = HelperOutput(pages: result.pages.sorted { $0.pageNum < $1.pageNum })
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.withoutEscapingSlashes]
     FileHandle.standardOutput.write(try encoder.encode(output))

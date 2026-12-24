@@ -53,6 +53,14 @@ async function documentKey(inputPath, config) {
     mtime: String(stats.mtimeNs),
     ocrEnabled: config.ocrEnabled,
     ocrEngine: config.ocrEngine ?? "auto",
+    // Older Vision results may repeat a line split into native word boxes.
+    visionMerge:
+      process.platform === "darwin" &&
+      config.ocrEnabled &&
+      !config.ocrServerUrl &&
+      config.ocrEngine !== "tesseract"
+        ? 2
+        : undefined,
     ocrLanguage: config.ocrLanguage ?? null,
     ocrServerUrl: config.ocrServerUrl ?? null,
     dpi: config.dpi,
