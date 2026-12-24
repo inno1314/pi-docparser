@@ -8,7 +8,7 @@ import test from "node:test";
 import {
   projectDocumentPages,
   projectPage,
-  recoverParseText,
+  recoverDocumentPages,
   streamParseOutput,
   writeParseOutputFile,
 } from "../extensions/docparser/parse-output.mjs";
@@ -99,35 +99,29 @@ function legacyPage(pageNum: number, lines: string[], confidence?: number) {
   };
 }
 
-function legacyResult<Page extends { text: string }>(pages: Page[]) {
-  return {
-    text: pages.map((page) => page.text).join("\n\n"),
-    pages,
-    images: [],
-    imageErrorCount: 0,
-  };
-}
-
 test("repairs confirmed legacy documents without rewriting accents, symbols, or OCR text", () => {
   const legacy = "Ïîñîáèå ïî êðèïòîãðàôèè M× créé";
   const preserved = "créé à Å × résumé";
   const expected = "Пособие по криптографии M× créé";
 
   // One word alone does not prove the encoding.
-  const alone = legacyResult([legacyPage(1, ["Çàäà÷è", preserved])]);
-  assert.equal(recoverParseText(alone), alone);
+  const alone = [legacyPage(1, ["Çàäà÷è", preserved])];
+  assert.equal(recoverDocumentPages(alone).pages, alone);
 
   const brief = legacyPage(1, ["Çàäà÷è"]);
   const damaged = legacyPage(2, [legacy, preserved]);
   const recognized = legacyPage(3, [legacy], 0.95);
-  const recovered = recoverParseText(legacyResult([brief, damaged, recognized]));
+  const recovered = recoverDocumentPages([brief, damaged, recognized]);
   // A confirmed page vouches for the font on pages too brief to confirm it.
   assert.equal(recovered.pages[0].textItems[0].text, "Задачи");
   assert.equal(recovered.pages[1].textItems[0].text, expected);
   assert.equal(recovered.pages[1].textItems[1].text, preserved);
   assert.equal(recovered.pages[2].textItems[0].text, legacy);
   assert.equal(damaged.textItems[0].text, legacy);
-  assert.equal(recovered.text, ["Задачи", `${expected}\n${preserved}`, legacy].join("\n\n"));
+  assert.deepEqual(
+    recovered.pages.map((page) => page.text),
+    ["Задачи", `${expected}\n${preserved}`, legacy],
+  );
 });
 
 test("repairs short legacy words, T2A ё and quotes, initials, and abbreviations", () => {
@@ -139,7 +133,7 @@ test("repairs short legacy words, T2A ё and quotes, initials, and abbreviations
     "÷òî",
     "â 60-å ãã. â áàçèñå ¾×¿ è i-é á) a × b",
   ];
-  const recovered = recoverParseText(legacyResult([legacyPage(1, lines)]));
+  const recovered = recoverDocumentPages([legacyPage(1, lines)]);
   assert.deepEqual(
     recovered.pages[0].textItems.map((item) => item.text),
     [
@@ -150,6 +144,22 @@ test("repairs short legacy words, T2A ё and quotes, initials, and abbreviations
       "в 60-е гг. в базисе «×» и i-й б) a × b",
     ],
   );
+});
+
+test("legacy evidence repairs only the native prefix of a cached Vision page", async () => {
+  const damaged = "Çàäà÷è";
+  const mixed = legacyPage(1, [damaged, damaged]);
+  mixed.textItems[1].confidence = 0.9;
+  const raw = projectDocumentPages([{ ...mixed, nativeTextLength: damaged.length }]);
+  const { pages } = recoverDocumentPages(raw, true);
+  assert.equal(pages[0].text, `Задачи\n${damaged}`);
+  assert.deepEqual(
+    pages[0].textItems.map((item) => item.text),
+    ["Задачи", damaged],
+  );
+  assert.equal(raw[0].text, mixed.text);
+  const json = await streamToBuffer({ pages, text: pages[0].text }, "json");
+  assert.doesNotMatch(json.buffer.toString(), /nativeTextLength/);
 });
 
 test("required non-finite values reject while invalid optional values are omitted", async () => {

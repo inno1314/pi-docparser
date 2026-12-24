@@ -135,7 +135,11 @@ Search works on extracted text or OCR, one physical page at a time. Even `exact`
 
 ### Page cache
 
-Parse and search share cached page text, including OCR. With the same file, page selection, page budget and OCR settings, a cache hit skips conversion, parsing and OCR. Changing a query, `output`, `offset` or `limit` does not invalidate the cache. A new selection can require parsing again. The cache lives in a private per-user directory (`$TMPDIR/pi-docparser-cache-<uid>`, mode `0700`; override with `PI_DOCPARSER_CACHE_DIR`). On writes, cleanup removes entries unused for seven days and evicts least recently used entries above 256 MiB. Reads refresh the timestamp. Documents opened with a password are never cached. You can delete the cache directory at any time.
+`document_search` and `document_parse` share text, OCR results and positions by physical page. After searching the first 100 pages, parsing `pages: "30-60"` reuses those 31 pages. Extending the search to `maxPages: 150` extracts only pages 101 through 150 if they exist. Explicit ranges, sparse selections and the default first pages use the same entries.
+
+Changing the file or extraction settings such as OCR language, engine, DPI or small-text handling starts a separate cache. Changing the query, format, page budget or selection does not invalidate other pages. `cached: true` in the tool details means no fresh extraction was needed. A partial hit reports `false` even though the cached pages were reused. Office files still need conversion when any requested page is missing. Screenshots are rendered separately.
+
+The cache lives in a private per-user directory (`$TMPDIR/pi-docparser-cache-<uid>`, mode `0700`; override with `PI_DOCPARSER_CACHE_DIR`). On writes, cleanup removes entries unused for seven days and evicts least recently used entries above 256 MiB. Reads refresh the timestamp. Documents opened with a password are never cached. You can delete the cache directory at any time.
 
 ### Render pages for visual inspection
 

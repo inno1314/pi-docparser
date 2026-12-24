@@ -63,6 +63,8 @@ For the comparison, each version used its smallest supported counts response and
 
 The production tools and CI do not depend on these reports. A tool failure or broken measurement invariant fails the run. A low score is reported, not silently filtered or treated as a build failure.
 
+`sectionCached` records whether `document_parse` reused pages 30 through 60 after a search of the first 100 pages in `register.pdf`. The runner checks all 31 page markers in order. This probe runs outside the timed trials. Older reports lack this field.
+
 ## Maintaining the library
 
 The PDFs and JPG can be rebuilt with `python3 benchmarks/generate-pdf.py --font /path/to/DejaVuSans.ttf` and `python3 benchmarks/generate-register.py` using ReportLab, Pillow and fontTools. Initial builds used ReportLab 5.0.1, Pillow 12.3.0 and fontTools 4.69.1. See [DejaVu license](corpus/pdf/DejaVu-LICENSE.txt). Office files are fixed original fixtures. Keep them unchanged for longitudinal comparisons.

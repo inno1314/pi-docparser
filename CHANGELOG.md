@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `document_search` supports `output: "summary"` for counts and pages without excerpts, and `output: "hits"` with `offset` for continuation.
 - `match: "exact"` finds literal text, including punctuation, with case sensitivity on by default.
 - All three tools report coverage separately from preview or excerpt limits. Screenshot results identify which saved pages appear inline.
+- Search and parse now reuse individual pages across different ranges and page budgets. Reading a section after searching a book skips OCR for pages already in the cache.
 
 ## [5.1.0] - 2026-12-07
 

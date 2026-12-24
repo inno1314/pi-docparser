@@ -14,8 +14,12 @@ import {
   writeSingleFrame,
 } from "./native-protocol.mjs";
 import { loadLiteParse } from "./native-runtime.mjs";
-import { readPageCache, pageCacheKey, writePageCache } from "./page-cache.mjs";
-import { projectDocumentPages, recoverParseText, writeParseOutputFile } from "./parse-output.mjs";
+import { openPageCache } from "./page-cache.mjs";
+import {
+  projectDocumentPages,
+  recoverDocumentPages,
+  writeParseOutputFile,
+} from "./parse-output.mjs";
 import { compileSearchQuery, searchPages } from "./search-match.mjs";
 import { convertOfficeToPdf } from "./office-conversion.mjs";
 import { applyVisionOcr, VisionOcrError } from "./vision-ocr.mjs";
@@ -69,7 +73,7 @@ async function parseWithConfiguredOcr(request, liteparse, inputPath, config) {
   const engine = /** @type {"auto" | "vision" | "tesseract"} */ (wireConfig.ocrEngine ?? "auto");
 
   if (!config.ocrEnabled || config.ocrServerUrl || engine === "tesseract") {
-    return recoverParseText(await new liteparse.LiteParse(config).parse(inputPath));
+    return new liteparse.LiteParse(config).parse(inputPath);
   }
   if (engine === "vision" && process.platform !== "darwin") {
     throw new VisionOcrError("Apple Vision OCR is available only on macOS.");
@@ -80,7 +84,7 @@ async function parseWithConfiguredOcr(request, liteparse, inputPath, config) {
     ocrEnabled: false,
     includeComplexity: true,
   });
-  const fastResult = recoverParseText(await fastParser.parse(inputPath));
+  const fastResult = await fastParser.parse(inputPath);
   const ocrPages = fastResult.pages.filter((page) => {
     const stats = page.complexity;
     return (
@@ -114,7 +118,7 @@ async function parseWithConfiguredOcr(request, liteparse, inputPath, config) {
     }
   }
 
-  return recoverParseText(await new liteparse.LiteParse(config).parse(inputPath));
+  return new liteparse.LiteParse(config).parse(inputPath);
 }
 
 /**
@@ -153,13 +157,20 @@ async function countPages(liteparse, inputPath, password, lastKnownPage) {
 }
 
 /**
- * Converts Office documents, parses with the configured OCR, and counts the
- * document's pages. `totalPages` is null when counting fails.
+ * Convert once and extract missing pages in one batch. Never count pages
+ * again when the document length was already established.
  * @param {Record<string, unknown>} request
  * @param {typeof import("@llamaindex/liteparse")} liteparse
+ * @param {number[] | undefined} missing
+ * @param {number | null} totalPages
+ * @param {number} lastKnownPage
  */
-async function parseDocument(request, liteparse) {
+async function parseDocument(request, liteparse, missing, totalPages, lastKnownPage) {
   const config = liteParseConfig(request);
+  if (missing) {
+    config.targetPages = missing.join(",");
+    config.maxPages = missing.length;
+  }
   const sourceInputPath = /** @type {string} */ (request.inputPath);
   const inputPath = await convertOfficeToPdf(
     sourceInputPath,
@@ -167,26 +178,27 @@ async function parseDocument(request, liteparse) {
   );
   if (inputPath !== sourceInputPath) config.password = undefined;
   const parseResult = await parseWithConfiguredOcr(request, liteparse, inputPath, config);
-  let lastKnownPage = 0;
-  for (const page of parseResult.pages) lastKnownPage = Math.max(lastKnownPage, page.pageNum);
-  const parsed = parseResult.pages.length;
-  // A short parse from page 1 with no gaps ended at the last page.
-  const totalPages =
-    !config.targetPages &&
-    parsed === lastKnownPage &&
-    parsed < /** @type {number} */ (config.maxPages)
-      ? parsed
-      : await countPages(liteparse, inputPath, config.password, lastKnownPage).catch(() => null);
-  return { parseResult, totalPages };
+  if (totalPages === null) {
+    for (const page of parseResult.pages) lastKnownPage = Math.max(lastKnownPage, page.pageNum);
+    const parsed = parseResult.pages.length;
+    // A short parse from page 1 with no gaps ended at the last page.
+    totalPages =
+      !config.targetPages &&
+      parsed === lastKnownPage &&
+      parsed < /** @type {number} */ (config.maxPages)
+        ? parsed
+        : await countPages(liteparse, inputPath, config.password, lastKnownPage).catch(() => null);
+  }
+  return { pages: projectDocumentPages(parseResult.pages), totalPages };
 }
 
-/** @param {Record<string, unknown>} request @param {typeof import("@llamaindex/liteparse")} liteparse */
-async function runParse(request, liteparse) {
+/** @param {Record<string, unknown>} request */
+async function runParse(request) {
   const stagingDir = /** @type {string} */ (request.stagingDir);
   const outputPath = /** @type {string} */ (request.outputPath);
   await requireAbsent(outputPath, "Parse output");
   const partialPath = join(stagingDir, `${basename(outputPath)}.partial`);
-  const { pages, totalPages, cached } = await loadDocumentPages(request, liteparse);
+  const { pages, totalPages, cached } = await loadDocumentPages(request);
   const outputFormat = /** @type {{outputFormat: "text" | "json"}} */ (request.config).outputFormat;
   const metadata = await writeParseOutputFile(
     outputFormat === "json"
@@ -220,43 +232,60 @@ async function runParse(request, liteparse) {
  * caches them. Parse and search share entries. Password-protected documents
  * are never cached.
  * @param {Record<string, unknown>} request
- * @param {typeof import("@llamaindex/liteparse")} liteparse
  */
-async function loadDocumentPages(request, liteparse) {
+async function loadDocumentPages(request) {
   const inputPath = /** @type {string} */ (request.inputPath);
   const config = /** @type {Record<string, unknown>} */ (request.config);
-  const cacheKey = () =>
-    config.password !== undefined
-      ? undefined
-      : pageCacheKey(inputPath, config).catch(() => undefined);
-  const key = await cacheKey();
-  if (key) {
-    const cached = await readPageCache(key);
-    if (cached !== undefined) {
-      try {
-        const entry = /** @type {Record<string, unknown>} */ (cached);
-        const totalPages = entry.totalPages;
-        if (totalPages !== null && !Number.isInteger(totalPages))
-          throw new Error("Cached totalPages is invalid.");
-        return {
-          pages: projectDocumentPages(entry.pages),
-          totalPages: /** @type {number | null} */ (totalPages),
-          cached: true,
-        };
-      } catch {
-        // A malformed entry is replaced below.
-      }
+  const cache = await openPageCache(inputPath, config);
+  const total = cache?.totalPages ?? null;
+  /** @type {import("./parse-output.mjs").DocumentPage[]} */
+  const reused = [];
+  /** @type {number[]} */
+  const missing = [];
+  if (cache) {
+    // The protocol guarantees a sorted, distinct selection of at most 1000 pages.
+    const selected = /** @type {string | undefined} */ (config.targetPages)?.split(",");
+    const count =
+      selected?.length ?? Math.min(/** @type {number} */ (config.maxPages), total ?? Infinity);
+    for (let i = 0; i < count; i++) {
+      const number = selected ? Number(selected[i]) : i + 1;
+      if (total !== null && number > total) break;
+      const page = cache.read(number);
+      if (page) reused.push(page);
+      else missing.push(number);
     }
   }
-  const { parseResult, totalPages } = await parseDocument(request, liteparse);
-  const pages = projectDocumentPages(parseResult.pages);
-  // Skip caching when the file changed while it was being parsed.
-  if (key && key === (await cacheKey())) await writePageCache(key, { totalPages, pages });
-  return { pages, totalPages, cached: false };
+
+  const cached = cache !== undefined && missing.length === 0;
+  const fresh = cached
+    ? { pages: [], totalPages: total }
+    : await parseDocument(
+        request,
+        await loadLiteParse(),
+        reused.length || total !== null ? missing : undefined,
+        total,
+        reused.at(-1)?.pageNum ?? 0,
+      );
+  const combined =
+    reused.length && fresh.pages.length
+      ? reused.concat(fresh.pages)
+      : reused.length
+        ? reused
+        : fresh.pages;
+  if (fresh.pages.length) combined.sort((a, b) => a.pageNum - b.pageNum);
+  const { pages, legacy } = recoverDocumentPages(combined, cache?.legacy);
+  if (cache && !(await cache.unchanged())) {
+    // Never mix pages from two revisions or publish under the previous identity.
+    if (cached || reused.length || total !== null || cache.legacy)
+      throw new Error("The document changed while loading cached pages. Retry the request.");
+  } else if (cache && (!cached || (legacy && !cache.legacy))) {
+    cache.write(fresh.pages, fresh.totalPages, legacy);
+  }
+  return { pages, totalPages: fresh.totalPages, cached };
 }
 
-/** @param {Record<string, unknown>} request @param {typeof import("@llamaindex/liteparse")} liteparse */
-async function runSearch(request, liteparse) {
+/** @param {Record<string, unknown>} request */
+async function runSearch(request) {
   const stagingDir = /** @type {string} */ (request.stagingDir);
   try {
     const queries = /** @type {string[]} */ (request.queries);
@@ -267,8 +296,7 @@ async function runSearch(request, liteparse) {
       window: /** @type {{offset: number, limit: number} | undefined} */ (request.window),
     };
     for (const query of queries) compileSearchQuery(query, options);
-    const { pages, totalPages, cached } = await loadDocumentPages(request, liteparse);
-    pages.sort((a, b) => a.pageNum - b.pageNum);
+    const { pages, totalPages, cached } = await loadDocumentPages(request);
     return {
       pageCount: pages.length,
       pageNumbers: pages.map((page) => page.pageNum),
@@ -351,10 +379,9 @@ async function runScreenshot(request, liteparse) {
 async function runOperation(request) {
   const inputStats = await stat(/** @type {string} */ (request.inputPath));
   if (!inputStats.isFile()) throw new Error("Worker input path is not a regular file.");
-  const liteparse = await loadLiteParse();
-  if (request.operation === "parse") return runParse(request, liteparse);
-  if (request.operation === "search") return runSearch(request, liteparse);
-  return runScreenshot(request, liteparse);
+  if (request.operation === "parse") return runParse(request);
+  if (request.operation === "search") return runSearch(request);
+  return runScreenshot(request, await loadLiteParse());
 }
 
 /** @param {unknown} error @param {Record<string, unknown>} request */

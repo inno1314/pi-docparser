@@ -109,7 +109,7 @@ function repairConfirmedText(text, decisions) {
  * Items are repaired with their own line context first. Words still undecoded,
  * such as a short word set in its own text item, follow the page's decision
  * for the same word unless the item itself is accented Latin prose.
- * @param {import("@llamaindex/liteparse").TextItem} item
+ * @param {DocumentItem} item
  * @param {Map<string, string | false>} pageDecisions
  */
 function repairNativeItem(item, pageDecisions) {
@@ -128,34 +128,42 @@ function repairNativeItem(item, pageDecisions) {
   return { ...item, text, words };
 }
 
+/** Only Vision records the boundary between native text and appended OCR.
+ * Other mixed text must be left alone. @param {DocumentPage} page */
+function nativeText(page) {
+  if (page.nativeTextLength !== undefined) return page.text.slice(0, page.nativeTextLength);
+  return page.textItems.every((item) => item.confidence === undefined) ? page.text : "";
+}
+
 /**
- * Only repair native text, once some page confirms the legacy encoding: a
- * font without a Unicode map affects every page it is used on, including
- * pages with too little text to confirm it alone. A page already merged with
- * OCR no longer has separable native/OCR text in its flat projection.
- * @param {import("@llamaindex/liteparse").ParseResult} result
+ * Repair the assembled selection, regardless of which pages came from disk.
+ * Cache the original projection, so later evidence can repair a short page
+ * without parsing it again or decoding already repaired text a second time.
+ * @param {DocumentPage[]} pages
+ * @param {boolean} [legacy]
  */
-export function recoverParseText(result) {
-  const native = (/** @type {import("@llamaindex/liteparse").ParsedPage} */ page) =>
-    page.textItems.every((item) => item.confidence === undefined);
-  if (!result.pages.some((page) => native(page) && confirmsCp1251(page.text))) return result;
-  let pages = result.pages;
-  for (const [index, page] of result.pages.entries()) {
-    if (!native(page)) continue;
+export function recoverDocumentPages(pages, legacy = false) {
+  if (!legacy && !pages.some((page) => confirmsCp1251(nativeText(page)))) {
+    return { pages, legacy: false };
+  }
+  let repaired = pages;
+  for (const [index, page] of pages.entries()) {
+    const original = nativeText(page);
+    if (!original) continue;
     /** @type {Map<string, string | false>} */
     const decisions = new Map();
-    const text = repairConfirmedText(page.text, decisions);
-    if (text === page.text) continue;
-    if (pages === result.pages) pages = result.pages.slice();
-    pages[index] = {
+    const text = repairConfirmedText(original, decisions);
+    if (text === original) continue;
+    if (repaired === pages) repaired = pages.slice();
+    repaired[index] = {
       ...page,
-      text,
-      textItems: page.textItems.map((item) => repairNativeItem(item, decisions)),
+      text: text + page.text.slice(original.length),
+      textItems: page.textItems.map((item) =>
+        item.confidence === undefined ? repairNativeItem(item, decisions) : item,
+      ),
     };
   }
-  return pages === result.pages
-    ? result
-    : { ...result, pages, text: pages.map((page) => page.text).join("\n\n") };
+  return { pages: repaired, legacy: true };
 }
 
 /** @param {unknown} value @param {string} label */
@@ -225,7 +233,7 @@ export function projectPage(value, index = 0) {
 /**
  * @typedef {{ text: string, x: number, y: number, width: number, height: number }} WordBox
  * @typedef {ProjectedTextItem & { rotation?: number, words?: WordBox[] }} DocumentItem
- * @typedef {{ pageNum: number, width: number, height: number, text: string, textItems: DocumentItem[] }} DocumentPage
+ * @typedef {{ pageNum: number, width: number, height: number, text: string, textItems: DocumentItem[], nativeTextLength?: number }} DocumentPage
  */
 
 /** @param {unknown} value @param {string} label @returns {WordBox} */
@@ -242,35 +250,37 @@ function projectWordBox(value, label) {
   };
 }
 
-/**
- * Projects parser pages, or a page-cache entry, to what parse output and
- * search use: the stable page fields plus item rotation and word boxes.
- * Throws on malformed input.
- * @param {unknown} value
- * @returns {DocumentPage[]}
- */
+/** Keep word geometry for search and the native/OCR boundary for text recovery.
+ * @param {unknown} value @param {number} [index] @returns {DocumentPage} */
+export function projectDocumentPage(value, index = 0) {
+  /** @type {DocumentPage} */
+  const page = projectPage(value, index);
+  const rawPage = /** @type {{textItems: Record<string, unknown>[], nativeTextLength?: number}} */ (
+    value
+  );
+  if (rawPage.nativeTextLength !== undefined) {
+    const length = rawPage.nativeTextLength;
+    if (!Number.isInteger(length) || length < 0 || length > page.text.length)
+      throw new Error(`page ${index}.nativeTextLength is invalid.`);
+    page.nativeTextLength = length;
+  }
+  for (const [itemIndex, item] of page.textItems.entries()) {
+    const raw = rawPage.textItems[itemIndex];
+    const rotation = optionalFinite(raw.rotation);
+    if (rotation) item.rotation = rotation;
+    if (Array.isArray(raw.words) && raw.words.length > 0) {
+      item.words = raw.words.map((word, wordIndex) =>
+        projectWordBox(word, `page ${index}.textItems[${itemIndex}].words[${wordIndex}]`),
+      );
+    }
+  }
+  return page;
+}
+
+/** @param {unknown} value @returns {DocumentPage[]} */
 export function projectDocumentPages(value) {
   if (!Array.isArray(value)) throw new Error("pages must be an array.");
-  return value.map((rawPage, index) => {
-    const page = projectPage(rawPage, index);
-    const rawItems = /** @type {unknown[]} */ (
-      /** @type {Record<string, unknown>} */ (rawPage).textItems
-    );
-    /** @type {DocumentItem[]} */
-    const textItems = page.textItems.map((item, itemIndex) => {
-      const raw = /** @type {Record<string, unknown>} */ (rawItems[itemIndex]);
-      /** @type {DocumentItem} */
-      const projected = { ...item };
-      const rotation = optionalFinite(raw.rotation);
-      if (rotation) projected.rotation = rotation;
-      if (Array.isArray(raw.words) && raw.words.length > 0)
-        projected.words = raw.words.map((word, wordIndex) =>
-          projectWordBox(word, `page ${index}.textItems[${itemIndex}].words[${wordIndex}]`),
-        );
-      return projected;
-    });
-    return { ...page, textItems };
-  });
+  return value.map(projectDocumentPage);
 }
 
 /** @param {string} text */

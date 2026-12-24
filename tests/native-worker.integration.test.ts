@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -53,9 +53,24 @@ async function installFakeLiteParse(t: TestContext, directory: string): Promise<
 export class LiteParse {
   constructor(config) { this.config = config; }
   async parse(inputPath) {
+    const control = JSON.parse(await readFile(inputPath, "utf8"));
+    if (control.pages) {
+      const selection = this.config.targetPages?.split(",").map(Number)
+        ?? Array.from({length:this.config.maxPages},(_,i)=>i+1);
+      const pages = selection.filter(n=>n<=control.pages.length).map(pageNum=>{
+        const text = control.pages[pageNum-1];
+        const textItems = text ? [{text,x:pageNum,y:10,width:100,height:10,
+          ...(this.config.ocrEnabled ? {confidence:0.91}: {})}] : [];
+        return {pageNum,text,textItems,width:500,height:600};
+      });
+      if (control.parseLog) await appendFile(control.parseLog,JSON.stringify({
+        selection,ocr:this.config.ocrEnabled,probe:!this.config.emitWordBoxes,
+      })+"\\n");
+      if (control.failCount && !this.config.emitWordBoxes) throw new Error("Cannot count");
+      return {pages,text:pages.map(page=>page.text).join("\\n\\n")};
+    }
     // A single-page document: page-count probes for later pages find nothing.
     if (this.config.targetPages && this.config.targetPages !== "1") return { text: "", pages: [] };
-    const control = JSON.parse(await readFile(inputPath, "utf8"));
     if (control.parseLog) await appendFile(control.parseLog, "parse\\n");
     if (control.rejectPassword)
       throw new Error("Incorrect password: " + this.config.password + " " + JSON.stringify(this.config.password));
@@ -230,6 +245,7 @@ test("real worker reports actual pages, gaps and empty pages in a selection", as
   const selection = { maxPages: 4, targetPages: "1,3,5,8" };
   const selected = await search(".selected", selection);
   assert.equal(selected.totalPages, 5);
+  assert.equal(selected.cached, false);
   assert.deepEqual(selected.pageNumbers, [1, 3, 5]);
   assert.deepEqual(selected.emptyPages, [3]);
   assert.deepEqual(selected.queries, [{ total: 2, pages: [1, 5] }]);
@@ -244,6 +260,7 @@ test("real worker reports actual pages, gaps and empty pages in a selection", as
     outputPath,
     config: { ...config, ...selection, outputFormat: "text" },
   });
+  assert.equal(parsed.cached, true);
   assert.deepEqual(parsed.pageNumbers, [1, 3, 5]);
   assert.deepEqual(parsed.emptyPages, [3]);
   assert.deepEqual((await readFile(outputPath, "utf8")).match(/^--- page \d+ ---$/gm), [
@@ -254,6 +271,13 @@ test("real worker reports actual pages, gaps and empty pages in a selection", as
 
   const all = await search(".all", { maxPages: 10 });
   assert.deepEqual([all.pageCount, all.totalPages, all.queries[0].total], [5, 5, 4]);
+  assert.equal(all.cached, false);
+  assert.deepEqual(all.pageNumbers, [1, 2, 3, 4, 5]);
+  assert.deepEqual(all.emptyPages, [3]);
+  const pastEnd = await search(".absent", { targetPages: "8" });
+  assert.equal(pastEnd.cached, true);
+  assert.equal(pastEnd.totalPages, 5);
+  assert.deepEqual(pastEnd.pageNumbers, []);
 });
 
 test(
@@ -349,9 +373,12 @@ test(
       queries: ["Hello Pi"],
       ...searchDefaults,
       window: { offset: 0, limit: 5 },
-      config: visionConfig,
+      config: { ...visionConfig, targetPages: "1", maxPages: 100 },
     });
-    assert.ok(searched.hits.some((hit) => hit.pageNum === 1 && hit.width > 0));
+    assert.equal(searched.cached, true);
+    assert.ok(
+      searched.hits.some((hit) => hit.pageNum === 1 && hit.width > 0 && hit.source === "ocr"),
+    );
   },
 );
 
@@ -528,6 +555,171 @@ test("parse and search share cached page text until the document changes", async
     [false, false, false],
   );
   assert.equal((await readFile(parseLog, "utf8")).trim().split("\n").length, 5);
+});
+
+test("search, subset extraction and extension OCR each physical page only once", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "docparser-overlap-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await installFakeLiteParse(t, directory);
+  const inputPath = join(directory, "book.json");
+  const parseLog = join(directory, "page.log");
+  const pages = Array.from({ length: 150 }, (_, i) => `Chapter ${i + 1}`);
+  await writeFile(inputPath, JSON.stringify({ pages, parseLog }));
+  const executor = createNativeExecutor({ timeoutMs: 30_000 });
+  t.after(() => executor.dispose());
+  const ocr = { ...config, ocrEnabled: true, ocrEngine: "tesseract" as const, maxPages: 100 };
+  const search = (name: string, overrides: Partial<LiteParseToolConfig>) =>
+    executor.execute({
+      operation: "search",
+      inputPath,
+      stagingDir: join(directory, name),
+      queries: ["chapter"],
+      ...searchDefaults,
+      window: { offset: 0, limit: 2 },
+      config: { ...ocr, ...overrides },
+    });
+  const sequence = (first: number, last: number) =>
+    Array.from({ length: last - first + 1 }, (_, i) => first + i);
+  const calls = async () =>
+    (await readFile(parseLog, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+  const first = await search(".first", {});
+  assert.equal(first.cached, false);
+  assert.equal(first.totalPages, 150);
+  const initialCalls = await calls();
+  assert.deepEqual(
+    initialCalls.filter((call) => !call.probe),
+    [{ selection: sequence(1, 100), ocr: true, probe: false }],
+  );
+
+  const outputPath = join(directory, "selection.json");
+  const subset = await executor.execute({
+    operation: "parse",
+    inputPath,
+    outputPath,
+    stagingDir: join(directory, ".read"),
+    config: { ...ocr, maxPages: 31, targetPages: sequence(30, 60).join(",") },
+  });
+  assert.equal(subset.cached, true);
+  assert.equal(subset.totalPages, 150);
+  assert.deepEqual(subset.pageNumbers, sequence(30, 60));
+  const output = JSON.parse(await readFile(outputPath, "utf8"));
+  assert.equal(output.text, pages.slice(29, 60).join("\n\n"));
+  assert.equal(output.pages[0].textItems[0].confidence, 0.91);
+  const equivalent = await search(".same", { targetPages: sequence(1, 100).join(",") });
+  assert.equal(equivalent.cached, true);
+  assert.deepEqual(equivalent.hits, first.hits);
+  const one = await search(".one", { targetPages: "42", maxPages: 1 });
+  assert.equal(one.hits[0].pageNum, 42);
+  assert.equal(one.hits[0].source, "ocr");
+  assert.deepEqual(await calls(), initialCalls, "a hit must skip extraction and page-count probes");
+
+  const expanded = await search(".expand", { maxPages: 150 });
+  assert.equal(expanded.cached, false);
+  assert.deepEqual(expanded.queries, [{ total: 150, pages: sequence(1, 150) }]);
+  assert.deepEqual((await calls()).slice(initialCalls.length), [
+    { selection: sequence(101, 150), ocr: true, probe: false },
+  ]);
+  assert.equal((await search(".wide", { maxPages: 1000 })).cached, true);
+  assert.equal(
+    (await search(".explicit", { targetPages: "1,99,110,150", maxPages: 4 })).cached,
+    true,
+  );
+  assert.equal((await calls()).length, initialCalls.length + 1);
+  for (const [index, options] of [
+    { dpi: 150 },
+    { ocrLanguage: "rus" },
+    { ocrEnabled: false },
+    { preserveVerySmallText: true },
+  ].entries()) {
+    const distinct = await search(`.options-${index}`, { ...options, targetPages: "42" });
+    assert.equal(distinct.cached, false);
+  }
+});
+
+test("interleaved sparse selections fill only holes and replace only a damaged page", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "docparser-sparse-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await installFakeLiteParse(t, directory);
+  const inputPath = join(directory, "sparse.json");
+  const parseLog = join(directory, "page.log");
+  const pages = ["Alpha", "", "Gamma", "Delta", "Epsilon"];
+  await writeFile(inputPath, JSON.stringify({ pages, parseLog }));
+  const executor = createNativeExecutor({ timeoutMs: 30_000 });
+  t.after(() => executor.dispose());
+  const parse = async (name: string, targetPages: string) => {
+    const outputPath = join(directory, `${name}.txt`);
+    const result = await executor.execute({
+      operation: "parse",
+      inputPath,
+      outputPath,
+      stagingDir: join(directory, `.${name}`),
+      config: { ...config, outputFormat: "text", maxPages: 10, targetPages },
+    });
+    return { ...result, text: await readFile(outputPath, "utf8") };
+  };
+  const existing = new Set(await readdir(cacheDirectory));
+  const sparse = await parse("sparse", "1,3,5");
+  assert.deepEqual(sparse.pageNumbers, [1, 3, 5]);
+  const filled = await parse("filled", "1,2,3,4,5");
+  assert.equal(filled.cached, false);
+  assert.deepEqual(filled.emptyPages, [2]);
+  assert.equal(filled.text, pages.map((text, i) => `--- page ${i + 1} ---\n${text}`).join("\n\n"));
+  const blank = await parse("blank", "2");
+  assert.equal(blank.cached, true);
+  assert.deepEqual(blank.emptyPages, [2]);
+  const bad = (await readdir(cacheDirectory)).find(
+    (name) => !existing.has(name) && name.endsWith(".3.json"),
+  );
+  assert.ok(bad);
+  await writeFile(join(cacheDirectory, bad), "{");
+  const fixed = await parse("fixed", "1,2,3,4,5");
+  assert.equal(fixed.text, filled.text);
+  assert.equal(fixed.cached, false);
+  assert.equal((await parse("again", "3")).cached, true);
+  const calls = (await readFile(parseLog, "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.deepEqual(
+    calls.filter((call) => !call.probe).map((call) => call.selection),
+    [[1, 3, 5], [2, 4], [3]],
+  );
+});
+
+test("new evidence repairs cached short Cyrillic pages across requests with unknown totals", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "docparser-encoding-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await installFakeLiteParse(t, directory);
+  const inputPath = join(directory, "book.json");
+  await writeFile(
+    inputPath,
+    JSON.stringify({ pages: ["Çàäà÷è", "Ïîñîáèå ïî êðèïòîãðàôèè", "Çàäà÷è"], failCount: true }),
+  );
+  const executor = createNativeExecutor({ timeoutMs: 30_000 });
+  t.after(() => executor.dispose());
+  const search = (name: string, targetPages: string) =>
+    executor.execute({
+      operation: "search",
+      inputPath,
+      stagingDir: join(directory, name),
+      queries: ["Задачи"],
+      ...searchDefaults,
+      window: { offset: 0, limit: 10 },
+      config: { ...config, targetPages, maxPages: 3 },
+    });
+  const first = await search(".first", "1");
+  assert.equal(first.totalPages, null);
+  assert.equal(first.queries[0].total, 0);
+  const combined = await search(".combined", "1,2");
+  assert.deepEqual(combined.queries[0].pages, [1]);
+  const again = await search(".again", "1");
+  assert.equal(again.cached, true);
+  assert.equal(again.totalPages, null);
+  assert.equal(again.hits[0].text, "Задачи");
+  assert.deepEqual((await search(".new", "3")).queries[0].pages, [3]);
 });
 
 test("worker counts exact matches in summary and preserves the same order across hit windows", async (t) => {

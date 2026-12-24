@@ -281,6 +281,30 @@ export class Candidate {
     const limited = await search({ maxPages: 100 });
     assert.equal(limited.details.documents[0].queries[0].total, 200);
     if (!this.v5) assert.equal(limited.details.coverage, "partial");
+    // A real search-to-read transition: the new request changes both the
+    // selected pages and the output format, but no text needs extracting.
+    const { details: section } = await this.invoke<{
+      outputDir: string;
+      outputPath: string;
+      cached: boolean;
+    }>("document_parse", {
+      path: request.path,
+      ocr: request.ocr,
+      format: "text",
+      ...(this.v5 ? { targetPages: "30-60" } : { pages: "30-60" }),
+    });
+    try {
+      const text = await readFile(section.outputPath, "utf8");
+      const numbers = Array.from(text.matchAll(/^--- page (\d+) ---$/gm), (match) =>
+        Number(match[1]),
+      );
+      assert.deepEqual(
+        numbers,
+        Array.from({ length: 31 }, (_, i) => 30 + i),
+      );
+    } finally {
+      await rm(section.outputDir, { recursive: true, force: true });
+    }
     const normal = await search({});
     const summary = await search(this.v5 ? { maxResults: 1 } : { output: "summary" });
     const [doc] = summary.details.documents;
@@ -332,6 +356,7 @@ export class Candidate {
       defaultTokens: countTokens(normal.text),
       summaryTokens: countTokens(summary.text),
       summaryExcerpts: doc.hits.length,
+      sectionCached: section.cached,
       threeWindowsTokens: tokens,
       uniqueExcerpts: seen.size,
       repeatedExcerpts: repeated,

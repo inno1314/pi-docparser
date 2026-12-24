@@ -279,6 +279,8 @@ export async function applyVisionOcr(options) {
           target.text = visionPage.text;
           target.textItems = recognized;
         } else {
+          // Keep the native prefix identifiable after merging and caching.
+          Object.assign(target, { nativeTextLength: target.text.length });
           target.text = [target.text, ...recognized.map((item) => item.text)].join("\n");
           for (const item of recognized) target.textItems.push(item);
         }
